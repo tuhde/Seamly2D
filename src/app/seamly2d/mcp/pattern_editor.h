@@ -1,0 +1,64 @@
+/***************************************************************************
+ **  @file   pattern_editor.h
+ **
+ **  @brief  MCP tools that inspect and draw in the open pattern.
+ **  @copyright
+ **  This source code is part of the Seamly2D project, a pattern making
+ **  program to create and model patterns of clothing.
+ **  Copyright (C) 2017-2026 Seamly2D project
+ **  <https://github.com/fashionfreedom/seamly2d> All Rights Reserved.
+ **
+ **  Seamly2D is free software: you can redistribute it and/or modify
+ **  it under the terms of the GNU General Public License as published by
+ **  the Free Software Foundation, either version 3 of the License, or
+ **  (at your option) any later version.
+ **
+ **  Seamly2D is distributed in the hope that it will be useful,
+ **  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ **  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ **  GNU General Public License for more details.
+ **
+ **  You should have received a copy of the GNU General Public License
+ **  along with Seamly2D.  If not, see <http://www.gnu.org/licenses/>.
+ **
+ **************************************************************************/
+
+
+#ifndef PATTERN_EDITOR_H
+#define PATTERN_EDITOR_H
+
+#include <QJsonObject>
+
+#include "../../../libs/vmcp/mcptoolregistry.h"
+
+/// The MCP tools that read and draw in the pattern that is open in the application.
+///
+/// All functions must run in the GUI thread. Drawing goes through the same tool classes and undo commands as the
+/// tool dialogs, so results show up on the canvas at once and each call is one undo step. Arguments are validated
+/// before anything is changed; on error the pattern stays untouched.
+class PatternEditor
+{
+public:
+    /// Adds all tools of this class to the registry.
+    static void registerTools(McpToolRegistry &registry);
+
+    /// Tool `get_pattern_info`: unit, file, draft blocks and measurement file of the open pattern.
+    static McpToolResult getPatternInfo(const QJsonObject &arguments);
+
+    /// Tool `list_objects`: the objects of the active draft block in construction order.
+    static McpToolResult listObjects(const QJsonObject &arguments);
+
+    /// Tool `list_variables`: custom variables (increments) and measurements with their values.
+    static McpToolResult listVariables(const QJsonObject &arguments);
+
+    /// Tool `add_point`: adds a point of type endLine or alongLine as one undo step.
+    static McpToolResult addPoint(const QJsonObject &arguments);
+
+    /// Tool `add_line`: draws a line between two existing points as one undo step.
+    static McpToolResult addLine(const QJsonObject &arguments);
+
+    /// Tools `undo` and `redo`: steps on the application's undo stack.
+    static McpToolResult undoRedo(const QJsonObject &arguments, bool undo);
+};
+
+#endif // PATTERN_EDITOR_H

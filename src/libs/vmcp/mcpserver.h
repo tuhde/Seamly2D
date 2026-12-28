@@ -100,7 +100,8 @@ private:
     };
 
     void readFromSocket(QTcpSocket *socket);
-    void processRequest(QTcpSocket *socket, const QByteArray &request_line, const QHash<QByteArray, QByteArray> &headers,
+    void processRequest(QTcpSocket *socket, const QByteArray &request_line,
+                        const QHash<QByteArray, QByteArray> &headers,
                         const QByteArray &body);
     void sendResponse(QTcpSocket *socket, int status, const QByteArray &body = QByteArray(),
                       const QList<QPair<QByteArray, QByteArray>> &extra_headers = {});

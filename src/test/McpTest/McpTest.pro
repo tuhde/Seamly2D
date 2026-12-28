@@ -1,5 +1,8 @@
 #-------------------------------------------------
-# Tests of the MCP server library (vmcp), no GUI.
+# Tests of the MCP server:
+#  - TST_McpServer: protocol library (vmcp), no GUI
+#  - TST_McpApp:    starts the real program (needs a display, CI uses xvfb-run) and drives the tools through
+#                   JSON-RPC over HTTP. Skipped when the program is not built or there is no display.
 #-------------------------------------------------
 
 message("Entering McpTest.pro")
@@ -27,11 +30,13 @@ OBJECTS_DIR = obj
 
 SOURCES += \
     main.cpp \
-    tst_mcpserver.cpp
+    tst_mcpserver.cpp \
+    tst_mcpapp.cpp
 
 HEADERS += \
     mcptestclient.h \
-    tst_mcpserver.h
+    tst_mcpserver.h \
+    tst_mcpapp.h
 
 include(warnings.pri)
 

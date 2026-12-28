@@ -1,0 +1,309 @@
+/***************************************************************************
+ **  @file   tst_mcpapp.cpp
+ **
+ **  @brief  Tests of the MCP tools against the running application.
+ **  @copyright
+ **  This source code is part of the Seamly2D project, a pattern making
+ **  program to create and model patterns of clothing.
+ **  Copyright (C) 2017-2026 Seamly2D project
+ **  <https://github.com/fashionfreedom/seamly2d> All Rights Reserved.
+ **
+ **  Seamly2D is free software: you can redistribute it and/or modify
+ **  it under the terms of the GNU General Public License as published by
+ **  the Free Software Foundation, either version 3 of the License, or
+ **  (at your option) any later version.
+ **
+ **  Seamly2D is distributed in the hope that it will be useful,
+ **  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ **  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ **  GNU General Public License for more details.
+ **
+ **  You should have received a copy of the GNU General Public License
+ **  along with Seamly2D.  If not, see <http://www.gnu.org/licenses/>.
+ **
+ **************************************************************************/
+
+
+#include "tst_mcpapp.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QProcessEnvironment>
+#include <QSettings>
+#include <QTcpServer>
+#include <QtTest>
+
+#include "mcptestclient.h"
+
+namespace
+{
+const int startup_attempts = 300;
+const int probe_timeout_ms = 2000;
+
+bool isNear(double a, double b)
+{
+    return qAbs(a - b) <= 0.01;
+}
+
+QJsonObject textOf(const QJsonObject &result, QString &text)
+{
+    text = result.value(QStringLiteral("content")).toArray().at(0).toObject().value(QStringLiteral("text")).toString();
+    return result.value(QStringLiteral("structuredContent")).toObject();
+}
+} // namespace
+
+//---------------------------------------------------------------------------------------------------------------------
+QString TST_McpApp::appBinary() const
+{
+    // <build>/src/test/McpTest/bin -> <build>/src/app/seamly2d/bin
+    return QCoreApplication::applicationDirPath() + QStringLiteral("/../../../app/seamly2d/bin/seamly2d");
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+bool TST_McpApp::startApp()
+{
+    bool is_started = false;
+    {
+        QTcpServer probe;
+        if (probe.listen(QHostAddress::LocalHost, 0))
+        {
+            m_port = probe.serverPort();
+            is_started = true;
+        }
+    }
+    const QString pattern = m_work_dir.path() + QStringLiteral("/blank.sm2d");
+    is_started = is_started && QFile::copy(QStringLiteral(SRCDIR) + QStringLiteral("tst_mcpapp/blank.sm2d"), pattern);
+
+    if (is_started)
+    {
+        // Settings of the test instance: no first-run welcome dialog (it would block the start).
+        const QString settings_dir = m_data_dir.path() + QStringLiteral("/settings/Seamly2DTeam");
+        QDir().mkpath(settings_dir);
+        QDir().mkpath(m_data_dir.path() + QStringLiteral("/logs/seamly2d"));
+        QSettings settings(settings_dir + QStringLiteral("/qt6_seamly2d.ini"), QSettings::IniFormat);
+        settings.setValue(QStringLiteral("configuration/showWelcome"), true);
+        settings.sync();
+
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QStringLiteral("SEAMLY_DATA_DIR"), m_data_dir.path());
+        environment.insert(QStringLiteral("SEAMLY_MCP"), QStringLiteral("1"));
+        environment.insert(QStringLiteral("SEAMLY_MCP_PORT"), QString::number(m_port));
+        environment.insert(QStringLiteral("SEAMLY_MCP_TOKEN"), m_token);
+        environment.insert(QStringLiteral("LANG"), QStringLiteral("C"));
+        environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+        m_app.reset(new QProcess());
+        m_app->setProcessEnvironment(environment);
+        m_app->setWorkingDirectory(m_work_dir.path());
+        m_app->start(appBinary(), QStringList{pattern});
+        is_started = m_app->waitForStarted(20000);
+    }
+
+    // Wait until the server answers and the pattern is loaded.
+    bool is_ready = false;
+    for (int i = 0; is_started && !is_ready && i < startup_attempts; ++i)
+    {
+        is_started = m_app->state() == QProcess::Running;
+        if (is_started)
+        {
+            const QJsonObject result = tool(QStringLiteral("get_pattern_info"), QJsonObject(), probe_timeout_ms);
+            is_ready = !result.isEmpty() && !result.value(QStringLiteral("isError")).toBool();
+            if (!is_ready)
+            {
+                QTest::qWait(200);
+            }
+        }
+    }
+    return is_ready;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::initTestCase()
+{
+    if (!QFileInfo::exists(appBinary()))
+    {
+        QSKIP(qPrintable(QStringLiteral("The program is not built (%1).").arg(appBinary())));
+    }
+    if (qEnvironmentVariableIsEmpty("DISPLAY") && qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY"))
+    {
+        QSKIP("No display. Run the tests under xvfb-run.");
+    }
+    QVERIFY(m_data_dir.isValid() && m_work_dir.isValid());
+    QVERIFY2(startApp(), qPrintable(QStringLiteral("The program did not start or its MCP server did not answer.\n")
+                                    + QString::fromUtf8(m_app ? m_app->readAllStandardError() : QByteArray())));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::cleanupTestCase()
+{
+    if (m_app && m_app->state() != QProcess::NotRunning)
+    {
+        m_app->terminate();
+        if (!m_app->waitForFinished(5000))
+        {
+            m_app->kill();
+            m_app->waitForFinished(5000);
+        }
+    }
+    m_app.reset();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QJsonObject TST_McpApp::tool(const QString &name, const QJsonObject &arguments, int timeout_ms)
+{
+    const QJsonObject message{{QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
+                              {QStringLiteral("id"), 1},
+                              {QStringLiteral("method"), QStringLiteral("tools/call")},
+                              {QStringLiteral("params"), QJsonObject{{QStringLiteral("name"), name},
+                                                                     {QStringLiteral("arguments"), arguments}}}};
+    return rpc(m_port, m_token, message, timeout_ms).json().value(QStringLiteral("result")).toObject();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QJsonObject TST_McpApp::ok(const QString &name, const QJsonObject &arguments)
+{
+    const QJsonObject result = tool(name, arguments);
+    QString text;
+    const QJsonObject structured = textOf(result, text);
+    [&]() { QVERIFY2(!result.isEmpty() && !result.value(QStringLiteral("isError")).toBool(), qPrintable(text)); }();
+    return structured;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QString TST_McpApp::fails(const QString &name, const QJsonObject &arguments)
+{
+    const QJsonObject result = tool(name, arguments);
+    QString text;
+    textOf(result, text);
+    [&]() { QVERIFY2(result.value(QStringLiteral("isError")).toBool(),
+                     qPrintable(QStringLiteral("%1 should have failed but said: %2").arg(name, text))); }();
+    return text;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QJsonObject TST_McpApp::point(const QString &name)
+{
+    const QJsonArray objects = ok(QStringLiteral("list_objects"), QJsonObject{{QStringLiteral("name_contains"), name}})
+                                   .value(QStringLiteral("objects")).toArray();
+    QJsonObject found;
+    for (const QJsonValue &value : objects)
+    {
+        if (value.toObject().value(QStringLiteral("name")).toString() == name)
+        {
+            found = value.toObject();
+        }
+    }
+    return found;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::patternInfoDescribesThePattern()
+{
+    const QJsonObject info = ok(QStringLiteral("get_pattern_info"));
+    QCOMPARE(info.value(QStringLiteral("unit")).toString(), QStringLiteral("cm"));
+    QCOMPARE(info.value(QStringLiteral("activeDraftBlock")).toString(), QStringLiteral("Pattern piece 1"));
+    QCOMPARE(info.value(QStringLiteral("draftBlocks")).toArray().size(), 1);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::listObjectsShowsTheBasePoint()
+{
+    const QJsonObject base = point(QStringLiteral("A"));
+    QVERIFY(!base.isEmpty());
+    QVERIFY(base.value(QStringLiteral("id")).toInt() > 0);
+    fails(QStringLiteral("list_objects"), QJsonObject{{QStringLiteral("ids"), QStringLiteral("not an array")}});
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::listVariablesAnswers()
+{
+    const QJsonObject variables = ok(QStringLiteral("list_variables"));
+    QCOMPARE(variables.value(QStringLiteral("unit")).toString(), QStringLiteral("cm"));
+    QVERIFY(variables.contains(QStringLiteral("variables")));
+    QVERIFY(variables.contains(QStringLiteral("measurements")));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::addEndLinePoint()
+{
+    const QJsonObject base = point(QStringLiteral("A"));
+    const QJsonObject added = ok(QStringLiteral("add_point"),
+                                 QJsonObject{{QStringLiteral("type"), QStringLiteral("endLine")},
+                                             {QStringLiteral("name"), QStringLiteral("B")},
+                                             {QStringLiteral("base_point_id"), base.value(QStringLiteral("id"))},
+                                             {QStringLiteral("length"), QStringLiteral("10")},
+                                             {QStringLiteral("angle"), QStringLiteral("0")}});
+    QCOMPARE(added.value(QStringLiteral("name")).toString(), QStringLiteral("B"));
+    QVERIFY(isNear(added.value(QStringLiteral("x")).toDouble() - base.value(QStringLiteral("x")).toDouble(), 10.0));
+    QVERIFY(isNear(added.value(QStringLiteral("y")).toDouble(), base.value(QStringLiteral("y")).toDouble()));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::addAlongLinePoint()
+{
+    const QJsonObject a = point(QStringLiteral("A"));
+    const QJsonObject b = point(QStringLiteral("B"));
+    QVERIFY(!b.isEmpty());
+    const QJsonObject added = ok(QStringLiteral("add_point"),
+                                 QJsonObject{{QStringLiteral("type"), QStringLiteral("alongLine")},
+                                             {QStringLiteral("name"), QStringLiteral("C")},
+                                             {QStringLiteral("base_point_id"), a.value(QStringLiteral("id"))},
+                                             {QStringLiteral("second_point_id"), b.value(QStringLiteral("id"))},
+                                             {QStringLiteral("length"), QStringLiteral("CurrentLength/2")}});
+    QVERIFY(isNear(added.value(QStringLiteral("x")).toDouble() - a.value(QStringLiteral("x")).toDouble(), 5.0));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::addPointRejectsBadInput()
+{
+    const int base_id = point(QStringLiteral("A")).value(QStringLiteral("id")).toInt();
+    const int before = ok(QStringLiteral("get_pattern_info")).value(QStringLiteral("geometricObjects")).toInt();
+    fails(QStringLiteral("add_point"), QJsonObject{{QStringLiteral("type"), QStringLiteral("nonsense")}});
+    fails(QStringLiteral("add_point"), QJsonObject{{QStringLiteral("type"), QStringLiteral("endLine")},
+                                                   {QStringLiteral("base_point_id"), 9999},
+                                                   {QStringLiteral("length"), QStringLiteral("10")},
+                                                   {QStringLiteral("angle"), QStringLiteral("0")}});
+    fails(QStringLiteral("add_point"), QJsonObject{{QStringLiteral("type"), QStringLiteral("endLine")},
+                                                   {QStringLiteral("base_point_id"), base_id},
+                                                   {QStringLiteral("length"), QStringLiteral("2*(")},
+                                                   {QStringLiteral("angle"), QStringLiteral("0")}});
+    fails(QStringLiteral("add_point"), QJsonObject{{QStringLiteral("type"), QStringLiteral("endLine")},
+                                                   {QStringLiteral("name"), QStringLiteral("B")},
+                                                   {QStringLiteral("base_point_id"), base_id},
+                                                   {QStringLiteral("length"), QStringLiteral("1")},
+                                                   {QStringLiteral("angle"), QStringLiteral("0")}});
+    QCOMPARE(ok(QStringLiteral("get_pattern_info")).value(QStringLiteral("geometricObjects")).toInt(), before);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::addLineDrawsOnce()
+{
+    const int b = point(QStringLiteral("B")).value(QStringLiteral("id")).toInt();
+    const int c = point(QStringLiteral("C")).value(QStringLiteral("id")).toInt();
+    const int a = point(QStringLiteral("A")).value(QStringLiteral("id")).toInt();
+    // The endLine point B already draws a line to A.
+    fails(QStringLiteral("add_line"), QJsonObject{{QStringLiteral("first_point_id"), a},
+                                                  {QStringLiteral("second_point_id"), b}});
+    fails(QStringLiteral("add_line"), QJsonObject{{QStringLiteral("first_point_id"), b},
+                                                  {QStringLiteral("second_point_id"), b}});
+    const QJsonObject line = ok(QStringLiteral("add_line"), QJsonObject{{QStringLiteral("first_point_id"), c},
+                                                                        {QStringLiteral("second_point_id"), b}});
+    QVERIFY(line.value(QStringLiteral("id")).toInt() > 0);
+    fails(QStringLiteral("add_line"), QJsonObject{{QStringLiteral("first_point_id"), b},
+                                                  {QStringLiteral("second_point_id"), c}});
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::undoAndRedoStepThroughTheStack()
+{
+    const int before = ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt();
+    const QJsonObject undone = ok(QStringLiteral("undo"), QJsonObject{{QStringLiteral("steps"), 2}});
+    QCOMPARE(undone.value(QStringLiteral("steps")).toArray().size(), 2);
+    QVERIFY(undone.value(QStringLiteral("steps")).toArray().at(0).toString().startsWith(QStringLiteral("MCP: ")));
+    QCOMPARE(ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt(), before - 2);
+    ok(QStringLiteral("redo"), QJsonObject{{QStringLiteral("steps"), 2}});
+    QCOMPARE(ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt(), before);
+    fails(QStringLiteral("undo"), QJsonObject{{QStringLiteral("steps"), 0}});
+    fails(QStringLiteral("redo"), QJsonObject{{QStringLiteral("steps"), 50}});
+}

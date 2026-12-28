@@ -1,5 +1,5 @@
 /***************************************************************************
- **  @brief  Tests for the MCP server (Claude connection).
+ **  @brief  Tests for the MCP server (MCP).
  **  @copyright
  **  This source code is part of the Seamly2D project, a pattern making
  **  program to create and model patterns of clothing.
