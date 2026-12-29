@@ -33,6 +33,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QMap>
+#include <QRegularExpression>
 #include <QSet>
 #include <QSharedPointer>
 #include <QStringList>
@@ -54,12 +55,14 @@
 #include "../../../libs/vpatterndb/variables/vlinelength.h"
 #include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toollinepoint/vtoolalongline.h"
 #include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toollinepoint/vtoolendline.h"
+#include "../../../libs/vtools/tools/vabstracttool.h"
 #include "../../../libs/vtools/tools/drawTools/toolcurve/vtoolarc.h"
 #include "../../../libs/vtools/tools/drawTools/toolcurve/vtoolcubicbezier.h"
 #include "../../../libs/vtools/tools/drawTools/toolcurve/vtoolellipticalarc.h"
 #include "../../../libs/vtools/tools/drawTools/toolcurve/vtoolspline.h"
 #include "../../../libs/vtools/tools/drawTools/toolcurve/vtoolsplinepath.h"
 #include "../../../libs/vtools/tools/drawTools/vtoolline.h"
+#include "../../../libs/vtools/undocommands/deltool.h"
 #include "../../../libs/vwidgets/vmaingraphicsscene.h"
 
 namespace
@@ -522,6 +525,15 @@ McpTool editingTool(const QString &name, const QString &description, const QJson
 {
     McpTool tool = readOnlyTool(name, description, schema, handler);
     tool.read_only = false;
+    return tool;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+McpTool deleteTool(const QString &name, const QString &description, const QJsonObject &schema,
+                   const McpToolHandler &handler)
+{
+    McpTool tool = editingTool(name, description, schema, handler);
+    tool.destructive = true;
     return tool;
 }
 } // namespace
@@ -1163,6 +1175,151 @@ McpToolResult PatternEditor::addEllipticalArc(const QJsonObject &arguments)
     return curveResult(context, new_id, QStringLiteral("ellipticalArc"), QStringLiteral("elliptical arc"), error);
 }
 
+namespace
+{
+//---------------------------------------------------------------------------------------------------------------------
+/// Finds the element with `id` in the calculation section of the active draft block.
+QDomElement findElement(const QDomElement &calculation, quint32 id)
+{
+    QDomElement found;
+    for (QDomNode node = calculation.firstChild(); !node.isNull() && found.isNull(); node = node.nextSibling())
+    {
+        const QDomElement element = node.toElement();
+        if (!element.isNull() && element.attribute(QStringLiteral("id")).toUInt() == id)
+        {
+            found = element;
+        }
+    }
+    return found;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Names of the objects that refer to `id`; used to explain why an object cannot be deleted.
+QStringList dependentsOf(const QDomElement &calculation, quint32 id)
+{
+    static const QRegularExpression reference_attribute(
+        QStringLiteral("point|line[12]|arc|curve|center|spline|path|object|axis"),
+        QRegularExpression::CaseInsensitiveOption);
+    QStringList result;
+    for (QDomNode node = calculation.firstChild(); !node.isNull(); node = node.nextSibling())
+    {
+        const QDomElement element = node.toElement();
+        if (!element.isNull() && element.attribute(QStringLiteral("id")).toUInt() != id)
+        {
+            const QDomNamedNodeMap attributes = element.attributes();
+            bool refers = false;
+            for (int i = 0; i < attributes.count() && !refers; ++i)
+            {
+                const QDomAttr attribute = attributes.item(i).toAttr();
+                refers = attribute.value() == QString::number(id) && attribute.name().contains(reference_attribute);
+            }
+            if (refers)
+            {
+                const QString label = element.attribute(QStringLiteral("name")).isEmpty()
+                                          ? element.tagName() : element.attribute(QStringLiteral("name"));
+                result << QStringLiteral("%1 (id %2)").arg(label, element.attribute(QStringLiteral("id")));
+            }
+        }
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Reads the `id` argument of an object tool; sets `error` when it is missing or not a positive integer.
+quint32 objectIdArg(const QJsonObject &arguments, const QString &purpose, QString &error)
+{
+    quint32 id = NULL_ID;
+    const QJsonValue value = arguments.value(QStringLiteral("id"));
+    if (!value.isDouble() || value.toDouble() < 1 || value.toDouble() != qFloor(value.toDouble()))
+    {
+        error = QStringLiteral("'id' is required: the id of the object to %1 (see list_objects).").arg(purpose);
+    }
+    else
+    {
+        id = static_cast<quint32>(value.toDouble());
+    }
+    return id;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Checks that the object can be deleted and returns its element; sets `error` when it cannot.
+QDomElement checkDeletable(const PatternContext &context, quint32 id, QString &error)
+{
+    QDomElement element;
+    QDomElement calculation;
+    if (!context.doc->getActiveNodeElement(VAbstractPattern::TagCalculation, calculation))
+    {
+        error = QStringLiteral("The active draft block has no calculation section.");
+    }
+    else
+    {
+        element = findElement(calculation, id);
+        const QStringList dependents = dependentsOf(calculation, id);
+        VAbstractTool *tool = qobject_cast<VAbstractTool *>(VAbstractPattern::getTool(id));
+        if (element.isNull())
+        {
+            error = QStringLiteral("No object with id %1 in the active draft block (see list_objects).").arg(id);
+        }
+        else if (element.tagName() == QLatin1String("point") && element.attribute(AttrType) == QLatin1String("single"))
+        {
+            error = QStringLiteral("Object %1 is the base point of the draft block and cannot be deleted.").arg(id);
+        }
+        else if (tool == nullptr)
+        {
+            error = QStringLiteral("Object %1 cannot be deleted with this tool.").arg(id);
+        }
+        else if (tool->isUsed() || !dependents.isEmpty())
+        {
+            error = QStringLiteral("Object %1 is still used by: %2. Delete or change those first.")
+                        .arg(id).arg(dependents.isEmpty() ? QStringLiteral("other objects")
+                                                          : dependents.join(QStringLiteral(", ")));
+        }
+    }
+    return element;
+}
+} // namespace
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::deleteObject(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    const PatternContext context = currentContext(true);
+    QString error = context.error;
+    const quint32 id = error.isEmpty() ? objectIdArg(arguments, QStringLiteral("delete"), error) : NULL_ID;
+    const QDomElement element = error.isEmpty() ? checkDeletable(context, id, error) : QDomElement();
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else
+    {
+        const QString label = element.attribute(QStringLiteral("name")).isEmpty()
+                                  ? element.tagName() : element.attribute(QStringLiteral("name"));
+        QUndoStack *stack = qApp->getUndoStack();
+        stack->beginMacro(QObject::tr("MCP: delete %1").arg(label));
+        // The same steps as VAbstractTool::deleteTool(), which is protected and would ask for confirmation: clear the
+        // selection, then push the undo command that removes the element and triggers a full parse.
+        emit qApp->getSceneView()->itemClicked(nullptr);
+        DelTool *command = new DelTool(context.doc, id);
+        QObject::connect(command, &DelTool::NeedFullParsing, context.doc, &VAbstractPattern::NeedFullParsing);
+        stack->push(command);
+        stack->endMacro();
+
+        QDomElement calculation;
+        context.doc->getActiveNodeElement(VAbstractPattern::TagCalculation, calculation);
+        if (!findElement(calculation, id).isNull())
+        {
+            result = McpToolResult::error(QStringLiteral("The object %1 could not be deleted.").arg(id));
+        }
+        else
+        {
+            result = McpToolResult::ok(QStringLiteral("Deleted %1 (id %2). Undo restores it.").arg(label).arg(id),
+                                       QJsonObject{{QStringLiteral("id"), static_cast<qint64>(id)}});
+        }
+    }
+    return result;
+}
+
 //---------------------------------------------------------------------------------------------------------------------
 McpToolResult PatternEditor::undoRedo(const QJsonObject &arguments, bool undo)
 {
@@ -1388,6 +1545,18 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
                                                             QStringLiteral("start_angle"),
                                                             QStringLiteral("end_angle")}}},
         [](const QJsonObject &arguments) { return PatternEditor::addEllipticalArc(arguments); }));
+
+    registry.registerTool(deleteTool(
+        QStringLiteral("delete_object"),
+        QStringLiteral("Deletes one object (point, line, curve, arc, ...) of the active draft block without asking; "
+                       "it is one undo step and Undo restores it. Refused, naming the dependents, while another "
+                       "object or a piece still uses it, and for the base point of the draft block."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("id"), idProperty(QStringLiteral("Id of the object to delete (see "
+                                                                                   "list_objects)."))}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("id")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::deleteObject(arguments); }));
 
     const QJsonObject steps_schema{
         {QStringLiteral("type"), QStringLiteral("object")},

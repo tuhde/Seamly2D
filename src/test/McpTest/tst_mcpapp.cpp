@@ -423,3 +423,37 @@ void TST_McpApp::undoAndRedoStepThroughTheStack()
     fails(QStringLiteral("undo"), QJsonObject{{QStringLiteral("steps"), 0}});
     fails(QStringLiteral("redo"), QJsonObject{{QStringLiteral("steps"), 50}});
 }
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::deleteObjectRemovesUnusedObjects()
+{
+    const int a = point(QStringLiteral("A")).value(QStringLiteral("id")).toInt();
+    const int b = point(QStringLiteral("B")).value(QStringLiteral("id")).toInt();
+    const int before = ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt();
+    const int extra = ok(QStringLiteral("add_point"),
+                         QJsonObject{{QStringLiteral("type"), QStringLiteral("endLine")},
+                                     {QStringLiteral("name"), QStringLiteral("D")},
+                                     {QStringLiteral("base_point_id"), a},
+                                     {QStringLiteral("length"), QStringLiteral("3")},
+                                     {QStringLiteral("angle"), QStringLiteral("90")}})
+                          .value(QStringLiteral("id")).toInt();
+    QCOMPARE(ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt(), before + 1);
+
+    // Objects that are still needed, the base point and unknown ids are refused and nothing changes.
+    fails(QStringLiteral("delete_object"), QJsonObject{{QStringLiteral("id"), a}});
+    fails(QStringLiteral("delete_object"), QJsonObject{{QStringLiteral("id"), b}});
+    fails(QStringLiteral("delete_object"), QJsonObject{{QStringLiteral("id"), 9999}});
+    fails(QStringLiteral("delete_object"), QJsonObject{{QStringLiteral("id"), QStringLiteral("x")}});
+    QCOMPARE(ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt(), before + 1);
+
+    ok(QStringLiteral("delete_object"), QJsonObject{{QStringLiteral("id"), extra}});
+    QCOMPARE(ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt(), before);
+    QVERIFY(point(QStringLiteral("D")).isEmpty());
+
+    // Undo restores it; redo deletes it again (and leaves the redo stack empty for the other tests).
+    ok(QStringLiteral("undo"));
+    QCOMPARE(ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt(), before + 1);
+    QVERIFY(!point(QStringLiteral("D")).isEmpty());
+    ok(QStringLiteral("redo"));
+    QCOMPARE(ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt(), before);
+}

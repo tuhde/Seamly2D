@@ -66,6 +66,9 @@ public:
     /// Tool `add_elliptical_arc`: draws an elliptical arc around an existing point as one undo step.
     static McpToolResult addEllipticalArc(const QJsonObject &arguments);
 
+    /// Tool `delete_object`: deletes one unused object of the active draft block as one undo step.
+    static McpToolResult deleteObject(const QJsonObject &arguments);
+
     /// Tools `undo` and `redo`: steps on the application's undo stack.
     static McpToolResult undoRedo(const QJsonObject &arguments, bool undo);
 };
