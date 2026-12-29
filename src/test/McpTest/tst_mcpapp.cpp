@@ -93,6 +93,7 @@ bool TST_McpApp::startApp()
         environment.insert(QStringLiteral("SEAMLY_MCP"), QStringLiteral("1"));
         environment.insert(QStringLiteral("SEAMLY_MCP_PORT"), QString::number(m_port));
         environment.insert(QStringLiteral("SEAMLY_MCP_TOKEN"), m_token);
+        environment.insert(QStringLiteral("SEAMLY_MCP_ASSUME_YES"), QStringLiteral("1"));   // no dialog to click
         environment.insert(QStringLiteral("LANG"), QStringLiteral("C"));
         environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
         m_app.reset(new QProcess());
@@ -829,5 +830,73 @@ void TST_McpApp::notchesCornersAndLabels()
     QVERIFY(!piece().value(QStringLiteral("labels")).toObject().value(QStringLiteral("piece")).toObject()
                  .value(QStringLiteral("visible")).toBool());
     ok(QStringLiteral("redo"));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::draftBlocksAreAddedRenamedAndDeleted()
+{
+    const auto blocks = [this]() { return ok(QStringLiteral("get_pattern_info")).value(QStringLiteral("draftBlocks"))
+                                              .toArray().size(); };
+    const auto active = [this]() { return ok(QStringLiteral("get_pattern_info"))
+                                              .value(QStringLiteral("activeDraftBlock")).toString(); };
+    QCOMPARE(blocks(), 1);
+
+    // A new block comes with its base point and becomes the active one.
+    const QJsonObject added = ok(QStringLiteral("add_draft_block"),
+                                 QJsonObject{{QStringLiteral("name"), QStringLiteral("Second")}});
+    QCOMPARE(added.value(QStringLiteral("draftBlock")).toString(), QStringLiteral("Second"));
+    QVERIFY(added.value(QStringLiteral("basePoint")).toObject().value(QStringLiteral("id")).toInt() > 0);
+    QCOMPARE(blocks(), 2);
+    QCOMPARE(active(), QStringLiteral("Second"));
+    fails(QStringLiteral("add_draft_block"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Second")}});
+    fails(QStringLiteral("add_draft_block"), QJsonObject{{QStringLiteral("unit"), QStringLiteral("inch")}});
+    fails(QStringLiteral("add_draft_block"), QJsonObject{{QStringLiteral("unit"), QStringLiteral("furlong")}});
+    QCOMPARE(blocks(), 2);
+
+    // Renaming keeps the active block.
+    ok(QStringLiteral("rename_draft_block"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Second")},
+                                                         {QStringLiteral("new_name"), QStringLiteral("Third")}});
+    QCOMPARE(active(), QStringLiteral("Third"));
+    fails(QStringLiteral("rename_draft_block"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Missing")},
+                                                            {QStringLiteral("new_name"), QStringLiteral("X")}});
+    fails(QStringLiteral("rename_draft_block"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Third")},
+                                                            {QStringLiteral("new_name"), QStringLiteral("Third")}});
+    fails(QStringLiteral("rename_draft_block"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Third")},
+                                                            {QStringLiteral("new_name"),
+                                                             QStringLiteral("Pattern piece 1")}});
+    fails(QStringLiteral("rename_draft_block"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Third")}});
+
+    // The block of the pieces cannot be deleted; the other one can, and undo restores it.
+    fails(QStringLiteral("delete_draft_block"), QJsonObject{{QStringLiteral("name"),
+                                                             QStringLiteral("Pattern piece 1")}});
+    fails(QStringLiteral("delete_draft_block"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Missing")}});
+    ok(QStringLiteral("delete_draft_block"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Third")}});
+    QCOMPARE(blocks(), 1);
+    ok(QStringLiteral("undo"));
+    QCOMPARE(blocks(), 2);
+    ok(QStringLiteral("redo"));
+    QCOMPARE(blocks(), 1);
+    QCOMPARE(active(), QStringLiteral("Pattern piece 1"));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::savePatternWritesTheFile()
+{
+    const QString target = m_work_dir.path() + QStringLiteral("/saved");
+    const QJsonObject saved = ok(QStringLiteral("save_pattern"), QJsonObject{{QStringLiteral("path"), target}});
+    QCOMPARE(saved.value(QStringLiteral("path")).toString(), target + QStringLiteral(".sm2d"));
+    QFile file(target + QStringLiteral(".sm2d"));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QByteArray content = file.readAll();
+    QVERIFY(content.contains("<pattern>"));
+    QVERIFY(content.contains("Pattern piece 1"));
+    QVERIFY(content.contains("Detail"));
+
+    // Without a path the file the pattern now belongs to is written again.
+    QVERIFY(ok(QStringLiteral("save_pattern")).value(QStringLiteral("replacedExistingFile")).toBool());
+    fails(QStringLiteral("save_pattern"), QJsonObject{{QStringLiteral("path"), QStringLiteral("relative.sm2d")}});
+    fails(QStringLiteral("save_pattern"), QJsonObject{{QStringLiteral("path"), target + QStringLiteral(".txt")}});
+    fails(QStringLiteral("save_pattern"), QJsonObject{{QStringLiteral("path"),
+                                                       m_work_dir.path() + QStringLiteral("/missing/x.sm2d")}});
 }
 

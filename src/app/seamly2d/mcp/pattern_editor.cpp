@@ -3988,6 +3988,69 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
             {QStringLiteral("required"), QJsonArray{QStringLiteral("piece_id")}}},
         [](const QJsonObject &arguments) { return PatternEditor::setLabel(arguments); }));
 
+    registry.registerTool(editingTool(
+        QStringLiteral("add_draft_block"),
+        QStringLiteral("Creates a new draft block (a drawing area with its own base point) and makes it the active "
+                       "one. Use it to start a pattern (a pattern needs at least one draft block before points can "
+                       "be added) or to add a further block. For the first block 'unit' sets the pattern unit, which "
+                       "cannot be changed afterwards. The result contains the base point's id, name and position; "
+                       "draw the other points relative to it. One undo step."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("name"),
+                                  stringProperty(QStringLiteral("Optional block name; generated when omitted. Must "
+                                                                "be unique."))},
+                                 {QStringLiteral("unit"),
+                                  QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                              {QStringLiteral("enum"), QJsonArray{QStringLiteral("mm"),
+                                                                                  QStringLiteral("cm"),
+                                                                                  QStringLiteral("inch")}},
+                                              {QStringLiteral("description"),
+                                               QStringLiteral("Pattern unit, only for the first draft block "
+                                                              "(default mm).")}}}}}},
+        [](const QJsonObject &arguments) { return PatternEditor::addDraftBlock(arguments); }));
+
+    registry.registerTool(editingTool(
+        QStringLiteral("rename_draft_block"),
+        QStringLiteral("Renames a draft block. The names of the blocks are in get_pattern_info. The block that is "
+                       "active stays active. One undo step."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("name"),
+                                  stringProperty(QStringLiteral("Current name of the draft block."))},
+                                 {QStringLiteral("new_name"),
+                                  stringProperty(QStringLiteral("New name; must not be used by another draft "
+                                                                "block."))}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("name"), QStringLiteral("new_name")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::renameDraftBlock(arguments); }));
+
+    registry.registerTool(deleteTool(
+        QStringLiteral("delete_draft_block"),
+        QStringLiteral("Deletes a draft block with its base point and everything drawn in it. Refused for the only "
+                       "remaining block (rename it instead) and while a piece still uses points of the block (delete "
+                       "the piece first). Afterwards another block is active; the result says which. One undo step "
+                       "restores the block."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("name"),
+                                  stringProperty(QStringLiteral("Name of the draft block to delete."))}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("name")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::deleteDraftBlock(arguments); }));
+
+    registry.registerTool(deleteTool(
+        QStringLiteral("save_pattern"),
+        QStringLiteral("Saves the pattern to a .sm2d file. Without 'path' it saves to the file the pattern was "
+                       "opened from or saved to before. The first time in a session that a file is written, "
+                       "Seamly2D asks the user to confirm (and shows the path), so expect a short delay; if the user "
+                       "declines, the call fails and nothing is written. 'path' must be absolute; \".sm2d\" is "
+                       "appended if the name has no extension."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("path"),
+                                  stringProperty(QStringLiteral("Absolute path of the file to write. Optional when "
+                                                                "the pattern already has a file."))}}}},
+        [](const QJsonObject &arguments) { return PatternEditor::savePattern(arguments); }));
+
     registry.registerTool(deleteTool(
         QStringLiteral("delete_piece"),
         QStringLiteral("Deletes a pattern piece without asking; it is one undo step and Undo restores it. The "

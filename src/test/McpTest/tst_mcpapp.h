@@ -63,6 +63,8 @@ private slots:
     void piecesAreCreatedChangedAndDeleted();
     void pieceDetailsGrainlineAnchorAndInternalPath();
     void notchesCornersAndLabels();
+    void draftBlocksAreAddedRenamedAndDeleted();
+    void savePatternWritesTheFile();
 
 private:
     QString     appBinary() const;

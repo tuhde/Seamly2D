@@ -103,6 +103,9 @@ class PenToolBar;
 class MainWindow : public MainWindowsNoGUI
 {
     Q_OBJECT
+#ifdef WITH_MCP
+    friend class PatternEditor;   ///< The MCP tools drive the main window like the user does through its menus.
+#endif // WITH_MCP
 public:
     explicit MainWindow(QWidget *parent = nullptr);
     virtual ~MainWindow() override;

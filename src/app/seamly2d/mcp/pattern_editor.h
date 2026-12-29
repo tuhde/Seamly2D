@@ -93,6 +93,18 @@ public:
     /// Tool `set_label`: shows, hides, resizes or moves a label of a piece as one undo step.
     static McpToolResult setLabel(const QJsonObject &arguments);
 
+    /// Tool `add_draft_block`: creates a draft block with its base point as one undo step.
+    static McpToolResult addDraftBlock(const QJsonObject &arguments);
+
+    /// Tool `rename_draft_block`: renames a draft block as one undo step.
+    static McpToolResult renameDraftBlock(const QJsonObject &arguments);
+
+    /// Tool `delete_draft_block`: deletes a draft block with all its objects as one undo step.
+    static McpToolResult deleteDraftBlock(const QJsonObject &arguments);
+
+    /// Tool `save_pattern`: saves the pattern to its file or to a new path, after the user allowed it.
+    static McpToolResult savePattern(const QJsonObject &arguments);
+
     /// Tool `delete_piece`: deletes a piece as one undo step.
     static McpToolResult deletePiece(const QJsonObject &arguments);
 
