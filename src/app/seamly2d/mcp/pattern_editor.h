@@ -66,6 +66,12 @@ public:
     /// Tool `add_elliptical_arc`: draws an elliptical arc around an existing point as one undo step.
     static McpToolResult addEllipticalArc(const QJsonObject &arguments);
 
+    /// Tool `set_variable`: creates or changes a custom variable (increment) as one undo step.
+    static McpToolResult setVariable(const QJsonObject &arguments);
+
+    /// Tool `delete_variable`: deletes an unused custom variable as one undo step.
+    static McpToolResult deleteVariable(const QJsonObject &arguments);
+
     /// Tool `update_object`: changes properties of a point or line of the active draft block as one undo step.
     static McpToolResult updateObject(const QJsonObject &arguments);
 

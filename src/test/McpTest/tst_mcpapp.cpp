@@ -519,3 +519,58 @@ void TST_McpApp::updateObjectChangesAndValidates()
                        - a.value(QStringLiteral("x")).toDouble(), 6.0));
 }
 
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::variablesAreCreatedChangedAndDeleted()
+{
+    const auto value_of = [this](const QString &name)
+    {
+        double value = -1;
+        const QJsonArray variables = ok(QStringLiteral("list_variables")).value(QStringLiteral("variables")).toArray();
+        for (const QJsonValue &entry : variables)
+        {
+            if (entry.toObject().value(QStringLiteral("name")).toString() == name)
+            {
+                value = entry.toObject().value(QStringLiteral("value")).toDouble();
+            }
+        }
+        return value;
+    };
+    const auto set = [this](const QString &name, const QString &formula)
+    {
+        return QJsonObject{{QStringLiteral("name"), name}, {QStringLiteral("formula"), formula}};
+    };
+
+    ok(QStringLiteral("set_variable"), set(QStringLiteral("base_v"), QStringLiteral("10")));
+    QVERIFY(isNear(value_of(QStringLiteral("base_v")), 10.0));
+    ok(QStringLiteral("set_variable"), set(QStringLiteral("double_v"), QStringLiteral("#base_v*2")));
+    QVERIFY(isNear(value_of(QStringLiteral("double_v")), 20.0));
+
+    // A change reaches the variables that use it.
+    ok(QStringLiteral("set_variable"), set(QStringLiteral("base_v"), QStringLiteral("12")));
+    QVERIFY(isNear(value_of(QStringLiteral("double_v")), 24.0));
+    // Only the given properties change.
+    ok(QStringLiteral("set_variable"), QJsonObject{{QStringLiteral("name"), QStringLiteral("base_v")},
+                                                   {QStringLiteral("description"), QStringLiteral("test")}});
+    QVERIFY(isNear(value_of(QStringLiteral("base_v")), 12.0));
+
+    // Bad input changes nothing.
+    fails(QStringLiteral("set_variable"), set(QStringLiteral("#bad"), QStringLiteral("1")));
+    fails(QStringLiteral("set_variable"), set(QStringLiteral("new_v"), QString()));
+    fails(QStringLiteral("set_variable"), set(QStringLiteral("new_v"), QStringLiteral("2*(")));
+    fails(QStringLiteral("set_variable"), set(QStringLiteral("base_v"), QStringLiteral("#double_v")));
+    fails(QStringLiteral("set_variable"), set(QStringLiteral("self_v"), QStringLiteral("#self_v")));
+    QVERIFY(value_of(QStringLiteral("new_v")) < 0);
+    QVERIFY(isNear(value_of(QStringLiteral("base_v")), 12.0));
+
+    // A variable that is still used cannot be deleted; unused ones can, and undo brings them back.
+    fails(QStringLiteral("delete_variable"), QJsonObject{{QStringLiteral("name"), QStringLiteral("base_v")}});
+    fails(QStringLiteral("delete_variable"), QJsonObject{{QStringLiteral("name"), QStringLiteral("missing_v")}});
+    ok(QStringLiteral("delete_variable"), QJsonObject{{QStringLiteral("name"), QStringLiteral("double_v")}});
+    QVERIFY(value_of(QStringLiteral("double_v")) < 0);
+    ok(QStringLiteral("undo"));
+    QVERIFY(isNear(value_of(QStringLiteral("double_v")), 24.0));
+    ok(QStringLiteral("redo"));
+    ok(QStringLiteral("delete_variable"), QJsonObject{{QStringLiteral("name"), QStringLiteral("base_v")}});
+    QVERIFY(value_of(QStringLiteral("base_v")) < 0);
+}
+

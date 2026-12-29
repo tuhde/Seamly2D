@@ -37,10 +37,12 @@
 #include <QSet>
 #include <QSharedPointer>
 #include <QStringList>
+#include <QUndoCommand>
 #include <QUndoStack>
 #include <QtMath>
 
 #include "../core/application_2d.h"
+#include "../xml/vpattern.h"
 #include "../../../libs/ifc/exception/vexception.h"
 #include "../../../libs/ifc/ifcdef.h"
 #include "../../../libs/ifc/xml/vabstractpattern.h"
@@ -1613,6 +1615,341 @@ McpToolResult PatternEditor::updateObject(const QJsonObject &arguments)
     return result;
 }
 
+namespace
+{
+/// State of one custom variable, for undo.
+struct VariableState
+{
+    bool    exists = false;
+    QString formula;
+    QString description;
+    int     index = 0;      ///< position among the variables
+};
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Creates, changes or deletes a custom variable as one undo step. The variables dialog edits the pattern directly
+/// without the undo stack, so this command does the same edits through VPattern and re-parses like the dialog does.
+class VariableCommand : public QUndoCommand
+{
+public:
+    VariableCommand(VPattern *doc, const QString &name, const VariableState &before, const VariableState &after,
+                    const QString &text)
+        : QUndoCommand(text)
+        , m_doc(doc)
+        , m_name(name)
+        , m_before(before)
+        , m_after(after)
+    {}
+
+    void redo() override
+    {
+        apply(m_after, m_before);
+    }
+
+    void undo() override
+    {
+        apply(m_before, m_after);
+    }
+
+private:
+    void apply(const VariableState &target, const VariableState &current)
+    {
+        if (!target.exists)
+        {
+            if (current.exists)
+            {
+                m_doc->removeCustomVariable(m_name);
+            }
+        }
+        else
+        {
+            if (!current.exists)
+            {
+                m_doc->addEmptyCustomVariable(m_name);   // appended; move it back to its old position
+                const int count = m_doc->elementsByTagName(VAbstractPattern::TagVariables).at(0).childNodes().count();
+                for (int i = count - 1; i > target.index; --i)
+                {
+                    m_doc->moveVariableUp(m_name);
+                }
+            }
+            m_doc->setVariableFormula(m_name, target.formula);
+            m_doc->setVariableDescription(m_name, target.description);
+        }
+        m_doc->LiteParseVariables();
+        m_doc->LiteParseTree(Document::LiteParse);
+    }
+
+    VPattern      *m_doc;
+    QString        m_name;
+    VariableState  m_before;
+    VariableState  m_after;
+};
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Variables are referenced in formulas as #name.
+const QRegularExpression &variableReference()
+{
+    static const QRegularExpression expression(QStringLiteral("#[\\p{L}_][\\p{L}\\p{N}_]*"));
+    return expression;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QStringList referencesIn(const QString &formula)
+{
+    QStringList result;
+    QRegularExpressionMatchIterator it = variableReference().globalMatch(formula);
+    while (it.hasNext())
+    {
+        result << it.next().captured();
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// True if giving `name` the formula `formula` would make the variables depend on each other in a circle.
+bool createsCycle(const VContainer *data, const QString &name, const QString &formula)
+{
+    QMap<QString, QStringList> graph;
+    const QMap<QString, QSharedPointer<CustomVariable>> all = data->variablesData();
+    for (auto it = all.constBegin(); it != all.constEnd(); ++it)
+    {
+        graph.insert(it.key(), referencesIn(it.value()->GetFormula()));
+    }
+    graph.insert(name, referencesIn(formula));
+
+    bool cycle = false;
+    QStringList pending = graph.value(name);
+    QSet<QString> seen;
+    while (!pending.isEmpty() && !cycle)
+    {
+        const QString current = pending.takeLast();
+        cycle = current == name;
+        if (!cycle && !seen.contains(current))
+        {
+            seen.insert(current);
+            pending << graph.value(current);
+        }
+    }
+    return cycle;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The variable's state as stored now (exists == false if there is none).
+VariableState currentState(const VContainer *data, const QString &internal_name)
+{
+    VariableState state;
+    const QMap<QString, QSharedPointer<CustomVariable>> all = data->variablesData();
+    // Variables are kept in file order by their index.
+    const QMap<quint32, QString> by_index = variableNamesByIndex(all);
+    int index = 0;
+    for (auto it = by_index.constBegin(); it != by_index.constEnd() && !state.exists; ++it, ++index)
+    {
+        if (it.value() == internal_name)
+        {
+            const QSharedPointer<CustomVariable> variable = all.value(internal_name);
+            state.exists = true;
+            state.formula = variable->GetFormula();
+            state.description = variable->GetDescription();
+            state.index = index;
+        }
+    }
+    if (!state.exists)
+    {
+        state.index = all.size();
+    }
+    return state;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Validates a variable name given without the leading "#". Returns an empty string if it is fine.
+QString checkVariableName(const QString &name)
+{
+    static const QRegularExpression valid(QStringLiteral("^[\\p{L}_][\\p{L}\\p{N}_]*$"));
+    QString error;
+    if (!name.contains(valid))
+    {
+        error = QStringLiteral("The variable name \"%1\" is not valid: use letters, digits and underscores, starting "
+                               "with a letter or underscore, and do not type the leading #.").arg(name);
+    }
+    return error;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The places (objects and other variables) whose formulas still use the variable.
+QStringList variableUsers(VPattern *doc, const VContainer *data, const QString &internal_name)
+{
+    const QRegularExpression used(QRegularExpression::escape(internal_name) + QStringLiteral("(?![\\p{L}\\p{N}_])"));
+    QStringList places;
+    const QVector<VFormulaField> expressions = doc->ListExpressions();
+    for (const VFormulaField &field : expressions)
+    {
+        // Variables are checked separately below.
+        if (field.element.tagName() != QLatin1String("variable") && field.expression.contains(used))
+        {
+            const QString label = field.element.attribute(QStringLiteral("name")).isEmpty()
+                                      ? field.element.tagName() : field.element.attribute(QStringLiteral("name"));
+            places << QStringLiteral("%1 (id %2, %3)").arg(label, field.element.attribute(QStringLiteral("id")),
+                                                          field.attribute);
+        }
+    }
+    const QMap<QString, QSharedPointer<CustomVariable>> all = data->variablesData();
+    for (auto it = all.constBegin(); it != all.constEnd(); ++it)
+    {
+        if (it.key() != internal_name && it.value()->GetFormula().contains(used))
+        {
+            places << QStringLiteral("variable %1").arg(it.value()->GetName());
+        }
+    }
+    places.removeDuplicates();
+    return places;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The variable tools need the pattern as VPattern, not only as VAbstractPattern.
+VPattern *currentPattern()
+{
+    return qobject_cast<VPattern *>(qApp->getCurrentDocument());
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Checks the formula of `set_variable`; sets `error` when it is invalid or would make the variable depend on itself.
+void checkVariableFormula(const VContainer *data, const QString &name, const QString &internal_name,
+                          const QString &formula, QString &error)
+{
+    // Evaluate against the existing variables, but never against the variable's own current value.
+    QHash<QString, QSharedPointer<VInternalVariable>> variables = *data->DataVariables();
+    variables.remove(internal_name);
+    if (checkFormula(variables, QStringLiteral("formula"), formula, error)
+        && createsCycle(data, internal_name, formula))
+    {
+        error = QStringLiteral("The formula would make \"%1\" depend on itself (directly or through other "
+                               "variables).").arg(name);
+    }
+}
+} // namespace
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::setVariable(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    VPattern *doc = currentPattern();
+    VContainer *data = qApp->getCurrentData();
+    const QString name = stringArg(arguments, "name");
+    const QString internal_name = CustomIncrSign + name;
+    QString error = doc == nullptr || data == nullptr ? QStringLiteral("No pattern is open in Seamly2D.")
+                                                      : checkVariableName(name);
+
+    VariableState before;
+    QString formula = formulaArg(arguments, "formula");
+    QString description;
+    if (error.isEmpty())
+    {
+        before = currentState(data, internal_name);
+        description = arguments.contains(QStringLiteral("description"))
+                          ? arguments.value(QStringLiteral("description")).toString() : before.description;
+        // A new variable needs a formula; an existing one keeps what is not given.
+        if (formula.isEmpty() && !before.exists)
+        {
+            error = QStringLiteral("'formula' is required for a new variable (a number or a formula such as "
+                                   "\"waist/4\").");
+        }
+        else if (formula.isEmpty())
+        {
+            formula = before.formula;
+        }
+        if (error.isEmpty() && !before.exists && !VContainer::IsUnique(internal_name))
+        {
+            error = QStringLiteral("The name \"%1\" is already used.").arg(name);
+        }
+    }
+    if (error.isEmpty())
+    {
+        checkVariableFormula(data, name, internal_name, formula, error);
+    }
+
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else
+    {
+        VariableState after;
+        after.exists = true;
+        after.formula = formula;
+        after.description = description;
+        after.index = before.index;
+        qApp->getUndoStack()->push(
+            new VariableCommand(doc, internal_name, before, after,
+                                QObject::tr("MCP: %1 variable %2").arg(before.exists ? QObject::tr("change")
+                                                                                     : QObject::tr("add"), name)));
+
+        // Read the result back from the freshly parsed data.
+        const QSharedPointer<CustomVariable> variable =
+            qApp->getCurrentData()->getVariable<CustomVariable>(internal_name);
+        result = McpToolResult::ok(
+            QStringLiteral("%1 variable %2 = %3 (formula \"%4\"). Use it in formulas as %5. Undo restores the "
+                           "previous state.")
+                .arg(before.exists ? QStringLiteral("Changed") : QStringLiteral("Added"), name)
+                .arg(round3(*variable->GetValue())).arg(formula, internal_name),
+            QJsonObject{{QStringLiteral("name"), name},
+                        {QStringLiteral("reference"), internal_name},
+                        {QStringLiteral("formula"), formula},
+                        {QStringLiteral("value"), round3(*variable->GetValue())},
+                        {QStringLiteral("description"), description}});
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::deleteVariable(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    VPattern *doc = currentPattern();
+    VContainer *data = qApp->getCurrentData();
+    const QString name = stringArg(arguments, "name");
+    const QString internal_name = CustomIncrSign + name;
+    QString error;
+    VariableState before;
+    QStringList users;
+    if (doc == nullptr || data == nullptr)
+    {
+        error = QStringLiteral("No pattern is open in Seamly2D.");
+    }
+    else
+    {
+        before = currentState(data, internal_name);
+        if (!before.exists)
+        {
+            error = QStringLiteral("There is no variable named \"%1\" (see list_variables).").arg(name);
+        }
+        else
+        {
+            // Refuse while any formula still uses it: tools and other variables.
+            users = variableUsers(doc, data, internal_name);
+            if (!users.isEmpty())
+            {
+                error = QStringLiteral("The variable \"%1\" is still used by: %2. Change those first.")
+                            .arg(name, users.join(QStringLiteral(", ")));
+            }
+        }
+    }
+
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else
+    {
+        VariableState after;   // exists == false
+        after.index = before.index;
+        qApp->getUndoStack()->push(new VariableCommand(doc, internal_name, before, after,
+                                                       QObject::tr("MCP: delete variable %1").arg(name)));
+        result = McpToolResult::ok(QStringLiteral("Deleted variable %1. Undo restores it.").arg(name),
+                                   QJsonObject{{QStringLiteral("name"), name}});
+    }
+    return result;
+}
+
 //---------------------------------------------------------------------------------------------------------------------
 McpToolResult PatternEditor::undoRedo(const QJsonObject &arguments, bool undo)
 {
@@ -1877,6 +2214,36 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
                     {QStringLiteral("properties"), update_properties},
                     {QStringLiteral("required"), QJsonArray{QStringLiteral("id")}}},
         [](const QJsonObject &arguments) { return PatternEditor::updateObject(arguments); }));
+
+    registry.registerTool(editingTool(
+        QStringLiteral("set_variable"),
+        QStringLiteral("Creates a custom variable (increment) or changes an existing one; it is one undo step. "
+                       "Variables are used in formulas as #name. A new variable needs a 'formula'; for an existing "
+                       "one only the given properties change. The formula may use measurements and other "
+                       "variables, but not itself. Everything that uses the variable follows."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("name"),
+                                  stringProperty(QStringLiteral("Variable name without the leading #: letters, "
+                                                                "digits and underscores."))},
+                                 {QStringLiteral("formula"),
+                                  stringProperty(QStringLiteral("Number or formula in the pattern unit. Example: "
+                                                                "\"60\" or \"#waist_ease*2\"."))},
+                                 {QStringLiteral("description"),
+                                  stringProperty(QStringLiteral("Optional description."))}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("name")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::setVariable(arguments); }));
+
+    registry.registerTool(deleteTool(
+        QStringLiteral("delete_variable"),
+        QStringLiteral("Deletes a custom variable; it is one undo step. Refused, naming the places, while a formula "
+                       "of a point, line or another variable still uses it."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("name"),
+                                  stringProperty(QStringLiteral("Variable name without #."))}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("name")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::deleteVariable(arguments); }));
 
     const QJsonObject steps_schema{
         {QStringLiteral("type"), QStringLiteral("object")},

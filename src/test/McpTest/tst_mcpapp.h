@@ -59,6 +59,7 @@ private slots:
     void undoAndRedoStepThroughTheStack();
     void deleteObjectRemovesUnusedObjects();
     void updateObjectChangesAndValidates();
+    void variablesAreCreatedChangedAndDeleted();
 
 private:
     QString     appBinary() const;
