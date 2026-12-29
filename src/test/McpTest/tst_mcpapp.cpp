@@ -1062,3 +1062,132 @@ void TST_McpApp::measurementsAreCreatedAttachedAndChanged()
     QVERIFY(stored().contains("value=\"85\""));
 }
 
+//---------------------------------------------------------------------------------------------------------------------
+namespace
+{
+using Args = std::initializer_list<std::pair<const char *, QJsonValue>>;
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The arguments of a tool call; numbers for formulas are given as text.
+QJsonObject args(const Args &list, const QJsonObject &more = QJsonObject())
+{
+    QJsonObject result = more;
+    for (const auto &item : list)
+    {
+        result.insert(QLatin1String(item.first), item.second);
+    }
+    return result;
+}
+} // namespace
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::addPointsOfEveryType()
+{
+    // A square of 10 around A: p1 to the right, p2 below, p3 diagonal. Points are checked by their position.
+    const auto id_of = [](const QJsonObject &created) { return created.value(QStringLiteral("id")).toInt(); };
+    const auto add = [this](const char *type, const QJsonObject &arguments)
+    {
+        QJsonObject all = arguments;
+        all.insert(QStringLiteral("type"), QLatin1String(type));
+        return ok(QStringLiteral("add_point"), all);
+    };
+    const auto bad = [this](const char *type, const QJsonObject &arguments)
+    {
+        QJsonObject all = arguments;
+        all.insert(QStringLiteral("type"), QLatin1String(type));
+        return fails(QStringLiteral("add_point"), all);
+    };
+    const int a = point(QStringLiteral("A")).value(QStringLiteral("id")).toInt();
+    const auto end_line = [&](int base, const char *angle)
+    {
+        return id_of(add("endLine", args({{"base_point_id", base}, {"length", "10"}, {"angle", angle}})));
+    };
+    const int i1 = end_line(a, "0");
+    const int i2 = end_line(a, "270");
+    const int i3 = end_line(i1, "270");
+    const int before = ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt();
+    const QJsonObject origin = point(QStringLiteral("A"));
+    const auto offset = [&origin](const QJsonObject &created, const char *axis)
+    {
+        return created.value(QLatin1String(axis)).toDouble() - origin.value(QLatin1String(axis)).toDouble();
+    };
+
+    // Lines: normal, bisector, lineIntersect, height.
+    const QJsonObject normal = add("normal", args({{"base_point_id", a}, {"second_point_id", i1}, {"length", "4"}}));
+    QVERIFY(isNear(offset(normal, "x"), 0.0));
+    QVERIFY(isNear(qAbs(offset(normal, "y")), 4.0));
+    const QJsonObject bisector = add("bisector", args({{"first_point_id", i1}, {"vertex_point_id", a},
+                                                       {"third_point_id", i2}, {"length", "5"}}));
+    QVERIFY(isNear(offset(bisector, "x"), 5.0 / M_SQRT2));
+    const QJsonObject crossing = add("lineIntersect", args({{"line1_point1_id", a}, {"line1_point2_id", i3},
+                                                            {"line2_point1_id", i1}, {"line2_point2_id", i2}}));
+    QVERIFY(isNear(offset(crossing, "x"), 5.0));
+    bad("lineIntersect", args({{"line1_point1_id", a}, {"line1_point2_id", i1},
+                               {"line2_point1_id", i2}, {"line2_point2_id", i3}}));
+    const QJsonObject height = add("height", args({{"base_point_id", i3}, {"line_point1_id", a},
+                                                   {"line_point2_id", i1}}));
+    QVERIFY(isNear(offset(height, "x"), 10.0));
+    QVERIFY(isNear(offset(height, "y"), 0.0));
+    bad("height", args({{"base_point_id", i3}, {"line_point1_id", a}, {"line_point2_id", a}}));
+
+    // Axes, the shoulder, the triangle and coordinates.
+    const Args axis_line{{"base_point_id", a}, {"first_point_id", i1}, {"second_point_id", i3}};
+    add("lineIntersectAxis", args({{"angle", "0"}}, args(axis_line)));
+    bad("lineIntersectAxis", args({{"angle", "90"}}, args(axis_line)));
+    const Args shoulder_line{{"line_point1_id", a}, {"line_point2_id", i1}, {"shoulder_point_id", i3}};
+    QVERIFY(offset(add("shoulder", args({{"length", "12"}}, args(shoulder_line))), "x") > 10.0);
+    bad("shoulder", args({{"length", "5"}}, args(shoulder_line)));
+    add("triangle", args({{"axis_point1_id", a}, {"axis_point2_id", i3}, {"first_point_id", i1},
+                          {"second_point_id", i2}}));
+    const QJsonObject xy = add("intersectXY", args({{"x_from_point_id", i1}, {"y_from_point_id", i2}}));
+    QVERIFY(isNear(offset(xy, "x"), 10.0));
+    QVERIFY(isNear(offset(xy, "y"), 10.0));
+
+    // Circles: two solutions, none when they do not meet.
+    const QJsonObject circles = args({{"center1_point_id", a}, {"center2_point_id", i1}, {"radius1", "7"},
+                                      {"radius2", "7"}});
+    const QJsonObject first = add("intersectCircles", circles);
+    const QJsonObject second = add("intersectCircles", args({{"crossing", "second"}}, circles));
+    QVERIFY(isNear(offset(first, "y"), -offset(second, "y")));
+    bad("intersectCircles", args({{"radius1", "1"}, {"radius2", "1"}}, circles));
+    bad("intersectCircles", args({{"crossing", "third"}}, circles));
+    add("intersectCircleLine", args({{"center_point_id", a}, {"radius", "5"}, {"line_point1_id", a},
+                                     {"line_point2_id", i1}}));
+    bad("intersectCircleLine", args({{"center_point_id", a}, {"radius", "5"}, {"line_point1_id", i1},
+                                     {"line_point2_id", i3}}));
+    add("tangentToCircle", args({{"center_point_id", a}, {"radius", "3"}, {"tangent_point_id", i1}}));
+    bad("tangentToCircle", args({{"center_point_id", a}, {"radius", "20"}, {"tangent_point_id", i1}}));
+
+    // Arcs and curves.
+    const auto arc = [&](int center)
+    {
+        return id_of(ok(QStringLiteral("add_arc"), args({{"center_point_id", center}, {"radius", "7"},
+                                                         {"start_angle", "0"}, {"end_angle", "180"}})));
+    };
+    const int arc1 = arc(a);
+    const int arc2 = arc(i1);
+    add("intersectArcs", args({{"first_arc_id", arc1}, {"second_arc_id", arc2}}));
+    bad("intersectArcs", args({{"first_arc_id", arc1}, {"second_arc_id", arc1}}));
+    bad("intersectArcs", args({{"first_arc_id", arc1}, {"second_arc_id", i1}}));
+    add("tangentToArc", args({{"arc_id", arc1}, {"tangent_point_id", i1}}));
+    bad("tangentToArc", args({{"arc_id", arc1}, {"tangent_point_id", a}}));
+    add("intersectCurves", args({{"first_curve_id", arc1}, {"second_curve_id", arc2}, {"vertical", "lowest"},
+                                 {"horizontal", "rightmost"}}));
+    bad("intersectCurves", args({{"first_curve_id", arc1}, {"second_curve_id", arc1}}));
+    bad("intersectCurves", args({{"first_curve_id", arc1}, {"second_curve_id", arc2}, {"vertical", "middle"}}));
+    add("curveIntersectAxis", args({{"base_point_id", a}, {"curve_id", arc1}, {"angle", "45"}}));
+    bad("curveIntersectAxis", args({{"base_point_id", a}, {"curve_id", i1}, {"angle", "45"}}));
+    add("cutCurve", args({{"curve_id", arc1}, {"length", "3"}}));
+    add("cutCurve", args({{"curve_id", arc1}, {"length", "3"}, {"from", "end"}}));
+    bad("cutCurve", args({{"curve_id", arc1}, {"length", "30"}}));
+    bad("cutCurve", args({{"curve_id", arc1}, {"length", "3"}, {"from", "middle"}}));
+    bad("cutCurve", args({{"curve_id", i1}, {"length", "3"}}));
+    bad("nonsense", args({{"base_point_id", a}}));
+
+    // Every successful call was one undo step and nothing was left behind by the refused ones.
+    const int added = ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt() - before;
+    QVERIFY(added >= 20);
+    ok(QStringLiteral("undo"), QJsonObject{{QStringLiteral("steps"), added}});
+    QCOMPARE(ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt(), before);
+    ok(QStringLiteral("redo"), QJsonObject{{QStringLiteral("steps"), added}});
+}

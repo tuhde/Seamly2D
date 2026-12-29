@@ -69,6 +69,7 @@ private slots:
     void exportLayoutWritesFiles();
     void openPatternOnlyOpensIntoAnEmptyWindow();
     void measurementsAreCreatedAttachedAndChanged();
+    void addPointsOfEveryType();
 
 private:
     QString     appBinary() const;

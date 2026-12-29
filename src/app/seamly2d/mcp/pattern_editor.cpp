@@ -49,6 +49,7 @@
 #include "../../../libs/ifc/xml/vabstractpattern.h"
 #include "../../../libs/qmuparser/qmuparsererror.h"
 #include "../../../libs/vgeometry/vabstractcurve.h"
+#include "../../../libs/vgeometry/varc.h"
 #include "../../../libs/vgeometry/vcubicbezier.h"
 #include "../../../libs/vgeometry/vpointf.h"
 #include "../../../libs/vpatterndb/calculator.h"
@@ -56,7 +57,25 @@
 #include "../../../libs/vpatterndb/variables/custom_variable.h"
 #include "../../../libs/vpatterndb/variables/vinternalvariable.h"
 #include "../../../libs/vpatterndb/variables/vlinelength.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/intersect_arc_line_tool.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/intersect_circles_tool.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/intersect_circletangent_tool.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/point_intersectxy_tool.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toolcut/vtoolcutarc.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toolcut/vtoolcutspline.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toolcut/vtoolcutsplinepath.h"
 #include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toollinepoint/vtoolalongline.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toollinepoint/vtoolbisector.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toollinepoint/vtoolcurveintersectaxis.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toollinepoint/vtoolheight.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toollinepoint/vtoollineintersectaxis.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toollinepoint/vtoolnormal.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toollinepoint/vtoolshoulderpoint.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/vtoollineintersect.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/vtoolpointfromarcandtangent.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/vtoolpointofintersectionarcs.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/vtoolpointofintersectioncurves.h"
+#include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/vtooltriangle.h"
 #include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toollinepoint/vtoolendline.h"
 #include "../../../libs/vpatterndb/floatItemData/vgrainlinedata.h"
 #include "../../../libs/vpatterndb/floatItemData/vpiecelabeldata.h"
@@ -107,6 +126,15 @@ struct PointRequest
     QString angle;
     quint32 base_id = NULL_ID;
     quint32 second_id = NULL_ID;
+    quint32 third_id = NULL_ID;
+    quint32 fourth_id = NULL_ID;
+    QString radius1;
+    QString radius2;
+    QString direction = QStringLiteral("forward");   ///< cutCurve: counted from the start
+    double  angle_value = 0;
+    CrossCirclesPoint crossing = CrossCirclesPoint::FirstPoint;
+    VCrossCurvesPoint vertical = VCrossCurvesPoint::HighestPoint;
+    HCrossCurvesPoint horizontal = HCrossCurvesPoint::LeftmostPoint;
     QString error;
 };
 
@@ -392,22 +420,767 @@ QJsonObject objectJson(const PatternContext &context, const QDomElement &element
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+/// A number or a formula argument as text.
+QString formulaText(const QJsonObject &arguments, const char *key)
+{
+    const QJsonValue value = arguments.value(QLatin1String(key));
+    return value.isDouble() ? QString::number(value.toDouble()) : value.toString().trimmed();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QPointF positionOf(const PatternContext &context, quint32 id)
+{
+    return static_cast<QPointF>(*context.data->GeometricObject<VPointF>(id));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Reads an object id argument (not checked for its kind).
+bool objectArg(const QJsonObject &arguments, const char *key, quint32 &id, QString &error)
+{
+    const QJsonValue value = arguments.value(QLatin1String(key));
+    const bool is_id = value.isDouble() && value.toDouble() >= 1 && value.toDouble() == qFloor(value.toDouble());
+    if (is_id)
+    {
+        id = static_cast<quint32>(value.toDouble());
+    }
+    else
+    {
+        error = QStringLiteral("'%1' is required: an object id (see list_objects).").arg(QLatin1String(key));
+    }
+    return is_id;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Reads several point ids; stops at the first one that is missing or not a point of the draft block.
+bool pointArgs(const PatternContext &context, const QJsonObject &arguments,
+               const std::initializer_list<std::pair<const char *, quint32 *>> &targets, QString &error)
+{
+    bool all_found = true;
+    for (auto it = targets.begin(); it != targets.end() && all_found; ++it)
+    {
+        all_found = pointArg(context, arguments, it->first, *it->second, error);
+    }
+    return all_found;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QSharedPointer<VArc> arcOf(const PatternContext &context, quint32 id)
+{
+    QSharedPointer<VArc> arc;
+    try
+    {
+        const QSharedPointer<VGObject> object = context.data->GetGObject(id);
+        if (!object.isNull() && object->getType() == GOType::Arc)
+        {
+            arc = context.data->GeometricObject<VArc>(id);
+        }
+    }
+    catch (const VException &)
+    {
+        // not an object of this draft block
+    }
+    return arc;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QSharedPointer<VAbstractCurve> curveOf(const PatternContext &context, quint32 id)
+{
+    QSharedPointer<VAbstractCurve> curve;
+    try
+    {
+        curve = context.data->GeometricObject<VAbstractCurve>(id);
+    }
+    catch (const VException &)
+    {
+        // not an object of this draft block
+    }
+    return curve;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// "first" / "second" (default first) for the two solutions of circle and tangent types.
+void readCrossing(const QJsonObject &arguments, PointRequest &request)
+{
+    const QString crossing = stringArg(arguments, "crossing").isEmpty() ? QStringLiteral("first")
+                                                                        : stringArg(arguments, "crossing").toLower();
+    if (crossing != QLatin1String("first") && crossing != QLatin1String("second"))
+    {
+        request.error = QStringLiteral("'crossing' must be \"first\" or \"second\" (which of the two "
+                                       "intersections).");
+    }
+    request.crossing = crossing == QLatin1String("second") ? CrossCirclesPoint::SecondPoint
+                                                           : CrossCirclesPoint::FirstPoint;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+using PointVariables = QHash<QString, QSharedPointer<VInternalVariable>>;
+using PointParser = void (*)(const PatternContext &, const QJsonObject &, const PointVariables &, PointRequest &);
+
+//---------------------------------------------------------------------------------------------------------------------
+void parseNormal(const PatternContext &context, const QJsonObject &arguments, const PointVariables &variables,
+                 PointRequest &request)
+{
+    double ignored = 0;
+    if (pointArgs(context, arguments, {{"base_point_id", &request.base_id}, {"second_point_id", &request.second_id}},
+                  request.error))
+    {
+        if (request.base_id == request.second_id)
+        {
+            request.error = QStringLiteral("'base_point_id' and 'second_point_id' must differ.");
+        }
+        else if (formulaValue(variables, QStringLiteral("length"), request.length, ignored, request.error))
+        {
+            formulaValue(variables, QStringLiteral("angle"), request.angle, request.angle_value, request.error);
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void parseBisector(const PatternContext &context, const QJsonObject &arguments, const PointVariables &variables,
+                   PointRequest &request)
+{
+    double ignored = 0;
+    if (pointArgs(context, arguments, {{"first_point_id", &request.base_id}, {"vertex_point_id", &request.second_id},
+                                       {"third_point_id", &request.third_id}}, request.error))
+    {
+        if (request.base_id == request.second_id || request.second_id == request.third_id
+            || request.base_id == request.third_id)
+        {
+            request.error = QStringLiteral("'first_point_id', 'vertex_point_id' and 'third_point_id' must be three "
+                                           "different points.");
+        }
+        else
+        {
+            formulaValue(variables, QStringLiteral("length"), request.length, ignored, request.error);
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void parseLineIntersect(const PatternContext &context, const QJsonObject &arguments, const PointVariables &,
+                        PointRequest &request)
+{
+    if (pointArgs(context, arguments, {{"line1_point1_id", &request.base_id}, {"line1_point2_id", &request.second_id},
+                                       {"line2_point1_id", &request.third_id},
+                                       {"line2_point2_id", &request.fourth_id}}, request.error))
+    {
+        QPointF crossing;
+        const QLineF line1(positionOf(context, request.base_id), positionOf(context, request.second_id));
+        const QLineF line2(positionOf(context, request.third_id), positionOf(context, request.fourth_id));
+        const QLineF::IntersectType kind = line1.intersects(line2, &crossing);
+        if (request.base_id == request.second_id || request.third_id == request.fourth_id)
+        {
+            request.error = QStringLiteral("Each line needs two different points.");
+        }
+        else if (kind != QLineF::BoundedIntersection && kind != QLineF::UnboundedIntersection)
+        {
+            request.error = QStringLiteral("The two lines are parallel and do not intersect.");
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void parseHeight(const PatternContext &context, const QJsonObject &arguments, const PointVariables &,
+                 PointRequest &request)
+{
+    if (pointArgs(context, arguments, {{"base_point_id", &request.base_id}, {"line_point1_id", &request.second_id},
+                                       {"line_point2_id", &request.third_id}}, request.error)
+        && request.second_id == request.third_id)
+    {
+        request.error = QStringLiteral("'line_point1_id' and 'line_point2_id' must differ.");
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void parseLineIntersectAxis(const PatternContext &context, const QJsonObject &arguments,
+                            const PointVariables &variables, PointRequest &request)
+{
+    if (pointArgs(context, arguments, {{"base_point_id", &request.base_id}, {"first_point_id", &request.second_id},
+                                       {"second_point_id", &request.third_id}}, request.error)
+        && formulaValue(variables, QStringLiteral("angle"), request.angle, request.angle_value, request.error))
+    {
+        QLineF axis(positionOf(context, request.base_id), positionOf(context, request.base_id) + QPointF(100, 0));
+        axis.setAngle(request.angle_value);
+        if (request.second_id == request.third_id)
+        {
+            request.error = QStringLiteral("'first_point_id' and 'second_point_id' must differ.");
+        }
+        else if (VToolLineIntersectAxis::FindPoint(axis, QLineF(positionOf(context, request.second_id),
+                                                                positionOf(context, request.third_id))).isNull())
+        {
+            request.error = QStringLiteral("The axis through the base point at this angle does not cross the line "
+                                           "(they are parallel).");
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void parseCurveIntersectAxis(const PatternContext &context, const QJsonObject &arguments,
+                             const PointVariables &variables, PointRequest &request)
+{
+    if (pointArg(context, arguments, "base_point_id", request.base_id, request.error)
+        && formulaValue(variables, QStringLiteral("angle"), request.angle, request.angle_value, request.error)
+        && objectArg(arguments, "curve_id", request.second_id, request.error))
+    {
+        const QSharedPointer<VAbstractCurve> curve = curveOf(context, request.second_id);
+        QPointF crossing;
+        if (curve.isNull())
+        {
+            request.error = QStringLiteral("'curve_id' = %1 is not a curve or arc of the active draft block.")
+                                .arg(request.second_id);
+        }
+        else if (!VToolCurveIntersectAxis::FindPoint(positionOf(context, request.base_id), request.angle_value,
+                                                     curve, &crossing))
+        {
+            request.error = QStringLiteral("The axis through the base point at this angle does not cross the curve.");
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The kind of the object with `id`, or GOType::Unknown when there is none in the draft block.
+GOType kindOf(const PatternContext &context, quint32 id)
+{
+    GOType kind = GOType::Unknown;
+    try
+    {
+        const QSharedPointer<VGObject> object = context.data->GetGObject(id);
+        kind = object.isNull() ? GOType::Unknown : object->getType();
+    }
+    catch (const VException &)
+    {
+        // not an object of this draft block
+    }
+    return kind;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void parseCutCurve(const PatternContext &context, const QJsonObject &arguments, const PointVariables &variables,
+                   PointRequest &request)
+{
+    if (objectArg(arguments, "curve_id", request.base_id, request.error))
+    {
+        const GOType kind = kindOf(context, request.base_id);
+        const QString from = stringArg(arguments, "from").isEmpty() ? QStringLiteral("start")
+                                                                    : stringArg(arguments, "from").toLower();
+        double length = 0;
+        if (kind != GOType::Spline && kind != GOType::CubicBezier && kind != GOType::SplinePath
+            && kind != GOType::CubicBezierPath && kind != GOType::Arc)
+        {
+            request.error = QStringLiteral("'curve_id' = %1 is not a spline, path or arc of the active draft block.")
+                                .arg(request.base_id);
+        }
+        else if (formulaValue(variables, QStringLiteral("length"), request.length, length, request.error))
+        {
+            const double curve_length =
+                qApp->fromPixel(context.data->GeometricObject<VAbstractCurve>(request.base_id)->GetLength());
+            if (from != QLatin1String("start") && from != QLatin1String("end"))
+            {
+                request.error = QStringLiteral("'from' must be \"start\" or \"end\".");
+            }
+            else if (length <= 0.01 || length >= curve_length - 0.01)
+            {
+                request.error = QStringLiteral("'length' must be between 0 and the length of the curve (%1 %2); it "
+                                               "is %3.").arg(curve_length, 0, 'f', 3)
+                                    .arg(UnitsToStr(qApp->patternUnit())).arg(length);
+            }
+            request.direction = from == QLatin1String("start") ? QStringLiteral("forward")
+                                                               : QStringLiteral("backward");
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void parseShoulder(const PatternContext &context, const QJsonObject &arguments, const PointVariables &variables,
+                   PointRequest &request)
+{
+    double length = 0;
+    if (pointArgs(context, arguments, {{"line_point1_id", &request.base_id}, {"line_point2_id", &request.second_id},
+                                       {"shoulder_point_id", &request.third_id}}, request.error)
+        && formulaValue(variables, QStringLiteral("length"), request.length, length, request.error))
+    {
+        // The program falls back to the second line point when no such point exists; report that instead.
+        const QPointF found = VToolShoulderPoint::FindPoint(positionOf(context, request.base_id),
+                                                            positionOf(context, request.second_id),
+                                                            positionOf(context, request.third_id),
+                                                            qApp->toPixel(length));
+        if (request.base_id == request.second_id)
+        {
+            request.error = QStringLiteral("'line_point1_id' and 'line_point2_id' must differ.");
+        }
+        else if (length <= 0 || found == positionOf(context, request.second_id))
+        {
+            request.error = QStringLiteral("There is no point on the extension of the line beyond 'line_point2_id' "
+                                           "at distance %1 from the shoulder point (the distance is too short or the "
+                                           "line points away).").arg(request.length);
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Checks that the axis crosses the segment between the two points and that the right angle exists.
+void checkTriangle(const PatternContext &context, const PointRequest &request, QString &error)
+{
+    const QLineF axis(positionOf(context, request.base_id), positionOf(context, request.second_id));
+    const QLineF hypotenuse(positionOf(context, request.third_id), positionOf(context, request.fourth_id));
+    QPointF crossing;
+    const bool parallel = axis.intersects(hypotenuse, &crossing) == QLineF::NoIntersection;
+    const QPointF direction = hypotenuse.p2() - hypotenuse.p1();
+    const double position = QPointF::dotProduct(crossing - hypotenuse.p1(), direction)
+                            / qMax(1e-9, QPointF::dotProduct(direction, direction));
+    const QPointF found = VToolTriangle::FindPoint(positionOf(context, request.base_id),
+                                                   positionOf(context, request.second_id),
+                                                   positionOf(context, request.third_id),
+                                                   positionOf(context, request.fourth_id));
+    const QLineF to_first(found, hypotenuse.p1());
+    const QLineF to_second(found, hypotenuse.p2());
+    const double cosine = (to_first.dx() * to_second.dx() + to_first.dy() * to_second.dy())
+                          / qMax(1e-9, to_first.length() * to_second.length());
+    if (parallel)
+    {
+        error = QStringLiteral("There is no such triangle: the axis and the line through the two points are "
+                               "parallel.");
+    }
+    else if (position <= 0.0 || position >= 1.0)
+    {
+        error = QStringLiteral("The axis must cross the segment between 'first_point_id' and 'second_point_id' (it "
+                               "crosses the line outside of it).");
+    }
+    else if (found.isNull() || qAbs(cosine) > 0.01)
+    {
+        error = QStringLiteral("No point on the axis sees the two points at a right angle.");
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void parseTriangle(const PatternContext &context, const QJsonObject &arguments, const PointVariables &,
+                   PointRequest &request)
+{
+    if (pointArgs(context, arguments, {{"axis_point1_id", &request.base_id}, {"axis_point2_id", &request.second_id},
+                                       {"first_point_id", &request.third_id},
+                                       {"second_point_id", &request.fourth_id}}, request.error))
+    {
+        if (request.base_id == request.second_id || request.third_id == request.fourth_id)
+        {
+            request.error = QStringLiteral("The axis needs two different points, and so does the hypotenuse.");
+        }
+        else
+        {
+            checkTriangle(context, request, request.error);
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void parseIntersectXY(const PatternContext &context, const QJsonObject &arguments, const PointVariables &,
+                      PointRequest &request)
+{
+    pointArgs(context, arguments, {{"x_from_point_id", &request.base_id}, {"y_from_point_id", &request.second_id}},
+              request.error);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void parseIntersectCircles(const PatternContext &context, const QJsonObject &arguments,
+                           const PointVariables &variables, PointRequest &request)
+{
+    double radius1 = 0;
+    double radius2 = 0;
+    if (pointArgs(context, arguments, {{"center1_point_id", &request.base_id},
+                                       {"center2_point_id", &request.second_id}}, request.error)
+        && formulaValue(variables, QStringLiteral("radius1"), request.radius1, radius1, request.error)
+        && formulaValue(variables, QStringLiteral("radius2"), request.radius2, radius2, request.error))
+    {
+        readCrossing(arguments, request);
+        if (!request.error.isEmpty())
+        {
+            // 'crossing' was not understood
+        }
+        else if (request.base_id == request.second_id || radius1 <= 0 || radius2 <= 0)
+        {
+            request.error = QStringLiteral("The two circles need different centers and radii greater than 0.");
+        }
+        else if (IntersectCirclesTool::FindPoint(positionOf(context, request.base_id),
+                                                 positionOf(context, request.second_id), qApp->toPixel(radius1),
+                                                 qApp->toPixel(radius2), request.crossing).isNull())
+        {
+            request.error = QStringLiteral("The two circles do not intersect (they are too far apart, or one lies "
+                                           "inside the other).");
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void parseIntersectCircleLine(const PatternContext &context, const QJsonObject &arguments,
+                              const PointVariables &variables, PointRequest &request)
+{
+    double radius = 0;
+    if (pointArgs(context, arguments, {{"center_point_id", &request.base_id}, {"line_point1_id", &request.second_id},
+                                       {"line_point2_id", &request.third_id}}, request.error)
+        && formulaValue(variables, QStringLiteral("radius"), request.radius1, radius, request.error))
+    {
+        if (request.second_id == request.third_id || radius <= 0)
+        {
+            request.error = QStringLiteral("The line needs two different points and the radius must be greater "
+                                           "than 0.");
+        }
+        else if (IntersectArcLineTool::FindPoint(qApp->toPixel(radius), positionOf(context, request.base_id),
+                                                 positionOf(context, request.second_id),
+                                                 positionOf(context, request.third_id)).isNull())
+        {
+            request.error = QStringLiteral("The circle and the line do not meet.");
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void parseTangentToCircle(const PatternContext &context, const QJsonObject &arguments,
+                          const PointVariables &variables, PointRequest &request)
+{
+    double radius = 0;
+    if (pointArgs(context, arguments, {{"center_point_id", &request.base_id},
+                                       {"tangent_point_id", &request.second_id}}, request.error)
+        && formulaValue(variables, QStringLiteral("radius"), request.radius1, radius, request.error))
+    {
+        readCrossing(arguments, request);
+        if (!request.error.isEmpty())
+        {
+            // 'crossing' was not understood
+        }
+        else if (request.base_id == request.second_id || radius <= 0)
+        {
+            request.error = QStringLiteral("The point must differ from the center and the radius must be greater "
+                                           "than 0.");
+        }
+        else if (IntersectCircleTangentTool::FindPoint(positionOf(context, request.second_id),
+                                                       positionOf(context, request.base_id), qApp->toPixel(radius),
+                                                       request.crossing).isNull())
+        {
+            request.error = QStringLiteral("There is no tangent from this point to the circle: the point lies "
+                                           "inside the circle.");
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void parseIntersectArcs(const PatternContext &context, const QJsonObject &arguments, const PointVariables &,
+                        PointRequest &request)
+{
+    if (objectArg(arguments, "first_arc_id", request.base_id, request.error)
+        && objectArg(arguments, "second_arc_id", request.second_id, request.error))
+    {
+        readCrossing(arguments, request);
+        const QSharedPointer<VArc> arc1 = arcOf(context, request.base_id);
+        const QSharedPointer<VArc> arc2 = arcOf(context, request.second_id);
+        if (!request.error.isEmpty())
+        {
+            // 'crossing' was not understood
+        }
+        else if (arc1.isNull() || arc2.isNull() || request.base_id == request.second_id)
+        {
+            request.error = QStringLiteral("'first_arc_id' and 'second_arc_id' must be two different arcs of the "
+                                           "active draft block.");
+        }
+        else if (VToolPointOfIntersectionArcs::FindPoint(arc1.data(), arc2.data(), request.crossing).isNull())
+        {
+            request.error = QStringLiteral("The two arcs do not intersect (the circles do not meet, or they meet "
+                                           "outside of the arcs).");
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void parseTangentToArc(const PatternContext &context, const QJsonObject &arguments, const PointVariables &,
+                       PointRequest &request)
+{
+    if (objectArg(arguments, "arc_id", request.base_id, request.error)
+        && pointArg(context, arguments, "tangent_point_id", request.second_id, request.error))
+    {
+        readCrossing(arguments, request);
+        const QSharedPointer<VArc> arc = arcOf(context, request.base_id);
+        if (!request.error.isEmpty())
+        {
+            // 'crossing' was not understood
+        }
+        else if (arc.isNull())
+        {
+            request.error = QStringLiteral("'arc_id' = %1 is not an arc of the active draft block.")
+                                .arg(request.base_id);
+        }
+        else if (IntersectCircleTangentTool::FindPoint(positionOf(context, request.second_id),
+                                                       static_cast<QPointF>(arc->GetCenter()), arc->GetRadius(),
+                                                       request.crossing).isNull())
+        {
+            request.error = QStringLiteral("There is no tangent from this point to the arc: the point lies inside "
+                                           "its circle.");
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void parseIntersectCurves(const PatternContext &context, const QJsonObject &arguments, const PointVariables &,
+                          PointRequest &request)
+{
+    if (objectArg(arguments, "first_curve_id", request.base_id, request.error)
+        && objectArg(arguments, "second_curve_id", request.second_id, request.error))
+    {
+        const QSharedPointer<VAbstractCurve> first = curveOf(context, request.base_id);
+        const QSharedPointer<VAbstractCurve> second = curveOf(context, request.second_id);
+        const QString vertical = stringArg(arguments, "vertical").isEmpty()
+                                     ? QStringLiteral("highest") : stringArg(arguments, "vertical").toLower();
+        const QString horizontal = stringArg(arguments, "horizontal").isEmpty()
+                                       ? QStringLiteral("leftmost") : stringArg(arguments, "horizontal").toLower();
+        request.vertical = vertical == QLatin1String("highest") ? VCrossCurvesPoint::HighestPoint
+                                                                : VCrossCurvesPoint::LowestPoint;
+        request.horizontal = horizontal == QLatin1String("leftmost") ? HCrossCurvesPoint::LeftmostPoint
+                                                                     : HCrossCurvesPoint::RightmostPoint;
+        if (first.isNull() || second.isNull() || request.base_id == request.second_id)
+        {
+            request.error = QStringLiteral("'first_curve_id' and 'second_curve_id' must be two different curves or "
+                                           "arcs of the active draft block.");
+        }
+        else if ((vertical != QLatin1String("highest") && vertical != QLatin1String("lowest"))
+                 || (horizontal != QLatin1String("leftmost") && horizontal != QLatin1String("rightmost")))
+        {
+            request.error = QStringLiteral("'vertical' must be \"highest\" or \"lowest\" and 'horizontal' "
+                                           "\"leftmost\" or \"rightmost\" (which crossing to take when the curves "
+                                           "cross more than once).");
+        }
+        else if (VToolPointOfIntersectionCurves::FindPoint(first->getPoints(), second->getPoints(), request.vertical,
+                                                           request.horizontal).isNull())
+        {
+            request.error = QStringLiteral("The two curves do not cross.");
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The point types besides endLine and alongLine, with the function that checks their arguments.
+const QMap<QString, PointParser> &otherPointParsers()
+{
+    static const QMap<QString, PointParser> parsers{
+        {VToolNormal::ToolType, parseNormal},
+        {VToolBisector::ToolType, parseBisector},
+        {VToolLineIntersect::ToolType, parseLineIntersect},
+        {QStringLiteral("height"), parseHeight},
+        {QStringLiteral("lineIntersectAxis"), parseLineIntersectAxis},
+        {QStringLiteral("curveIntersectAxis"), parseCurveIntersectAxis},
+        {QStringLiteral("cutCurve"), parseCutCurve},
+        {QStringLiteral("shoulder"), parseShoulder},
+        {QStringLiteral("triangle"), parseTriangle},
+        {QStringLiteral("intersectXY"), parseIntersectXY},
+        {QStringLiteral("intersectCircles"), parseIntersectCircles},
+        {QStringLiteral("intersectCircleLine"), parseIntersectCircleLine},
+        {QStringLiteral("tangentToCircle"), parseTangentToCircle},
+        {QStringLiteral("intersectArcs"), parseIntersectArcs},
+        {QStringLiteral("tangentToArc"), parseTangentToArc},
+        {QStringLiteral("intersectCurves"), parseIntersectCurves}};
+    return parsers;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Creates a cutCurve point with the tool that fits the kind of the curve.
+quint32 createCutPoint(const PatternContext &context, PointRequest &request, QString &name)
+{
+    const GOType kind = context.data->GetGObject(request.base_id)->getType();
+    quint32 new_id = NULL_ID;
+    if (kind == GOType::Arc)
+    {
+        VToolCutArc *tool = VToolCutArc::Create(0, name, request.direction, request.length, ColorBlack,
+                                                request.base_id, 5, 10, true, context.scene, context.doc,
+                                                context.data, Document::FullParse, Source::FromGui);
+        new_id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    else if (kind == GOType::SplinePath || kind == GOType::CubicBezierPath)
+    {
+        VToolCutSplinePath *tool = VToolCutSplinePath::Create(0, name, request.direction, request.length,
+                                                              ColorBlack, request.base_id, 5, 10, true,
+                                                              context.scene, context.doc, context.data,
+                                                              Document::FullParse, Source::FromGui);
+        new_id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    else
+    {
+        VToolCutSpline *tool = VToolCutSpline::Create(0, name, request.direction, request.length, ColorBlack,
+                                                      request.base_id, 5, 10, true, context.scene, context.doc,
+                                                      context.data, Document::FullParse, Source::FromGui);
+        new_id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    return new_id;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Creates the point types that are based on lines and axes.
+quint32 createLinePoint(const PatternContext &context, PointRequest &request, QString &name)
+{
+    const Document parse = Document::FullParse;
+    const Source from = Source::FromGui;
+    quint32 id = NULL_ID;
+    if (request.type == VToolNormal::ToolType)
+    {
+        VToolNormal *tool = VToolNormal::Create(0, request.length, request.base_id, request.second_id,
+                                                LineTypeSolidLine, DefaultLineWeight, ColorBlack, name,
+                                                request.angle_value, 5, 10, true, context.scene, context.doc,
+                                                context.data, parse, from);
+        id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    else if (request.type == VToolBisector::ToolType)
+    {
+        VToolBisector *tool = VToolBisector::Create(0, request.length, request.base_id, request.second_id,
+                                                    request.third_id, LineTypeSolidLine, DefaultLineWeight,
+                                                    ColorBlack, name, 5, 10, true, context.scene, context.doc,
+                                                    context.data, parse, from);
+        id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    else if (request.type == VToolLineIntersect::ToolType)
+    {
+        VToolLineIntersect *tool = VToolLineIntersect::Create(0, request.base_id, request.second_id,
+                                                              request.third_id, request.fourth_id, name, 5, 10, true,
+                                                              context.scene, context.doc, context.data, parse, from);
+        id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    else if (request.type == QLatin1String("height"))
+    {
+        VToolHeight *tool = VToolHeight::Create(0, name, LineTypeSolidLine, DefaultLineWeight, ColorBlack,
+                                                request.base_id, request.second_id, request.third_id, 5, 10, true,
+                                                context.scene, context.doc, context.data, parse, from);
+        id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    else if (request.type == QLatin1String("lineIntersectAxis"))
+    {
+        VToolLineIntersectAxis *tool = VToolLineIntersectAxis::Create(
+            0, name, LineTypeSolidLine, DefaultLineWeight, ColorBlack, request.angle, request.base_id,
+            request.second_id, request.third_id, 5, 10, true, context.scene, context.doc, context.data, parse, from);
+        id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    else if (request.type == QLatin1String("curveIntersectAxis"))
+    {
+        VToolCurveIntersectAxis *tool = VToolCurveIntersectAxis::Create(
+            0, name, LineTypeSolidLine, DefaultLineWeight, ColorBlack, request.angle, request.base_id,
+            request.second_id, 5, 10, true, context.scene, context.doc, context.data, parse, from);
+        id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    else
+    {
+        VToolShoulderPoint *tool = VToolShoulderPoint::Create(
+            0, request.length, request.base_id, request.second_id, request.third_id, LineTypeSolidLine,
+            DefaultLineWeight, ColorBlack, name, 5, 10, true, context.scene, context.doc, context.data, parse, from);
+        id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    return id;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Creates the point types that are based on circles, arcs, curves and coordinates.
+quint32 createRoundPoint(const PatternContext &context, PointRequest &request, QString &name)
+{
+    const Document parse = Document::FullParse;
+    const Source from = Source::FromGui;
+    quint32 id = NULL_ID;
+    if (request.type == QLatin1String("triangle"))
+    {
+        VToolTriangle *tool = VToolTriangle::Create(0, name, request.base_id, request.second_id, request.third_id,
+                                                    request.fourth_id, 5, 10, true, context.scene, context.doc,
+                                                    context.data, parse, from);
+        id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    else if (request.type == QLatin1String("intersectCircles"))
+    {
+        IntersectCirclesTool *tool = IntersectCirclesTool::Create(
+            0, name, request.base_id, request.second_id, request.radius1, request.radius2, request.crossing, 5, 10,
+            true, context.scene, context.doc, context.data, parse, from);
+        id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    else if (request.type == QLatin1String("intersectCircleLine"))
+    {
+        IntersectArcLineTool *tool = IntersectArcLineTool::Create(
+            0, request.radius1, request.base_id, request.second_id, request.third_id, name, 5, 10, true,
+            context.scene, context.doc, context.data, parse, from);
+        id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    else if (request.type == QLatin1String("tangentToCircle"))
+    {
+        IntersectCircleTangentTool *tool = IntersectCircleTangentTool::Create(
+            0, name, request.base_id, request.radius1, request.second_id, request.crossing, 5, 10, true,
+            context.scene, context.doc, context.data, parse, from);
+        id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    else if (request.type == QLatin1String("intersectArcs"))
+    {
+        VToolPointOfIntersectionArcs *tool = VToolPointOfIntersectionArcs::Create(
+            0, name, request.base_id, request.second_id, request.crossing, 5, 10, context.scene, context.doc,
+            context.data, parse, from);
+        id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    else if (request.type == QLatin1String("tangentToArc"))
+    {
+        VToolPointFromArcAndTangent *tool = VToolPointFromArcAndTangent::Create(
+            0, name, request.base_id, request.second_id, request.crossing, 5, 10, true, context.scene, context.doc,
+            context.data, parse, from);
+        id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    else if (request.type == QLatin1String("intersectCurves"))
+    {
+        VToolPointOfIntersectionCurves *tool = VToolPointOfIntersectionCurves::Create(
+            0, name, request.base_id, request.second_id, request.vertical, request.horizontal, 5, 10, true,
+            context.scene, context.doc, context.data, parse, from);
+        id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    else
+    {
+        PointIntersectXYTool *tool = PointIntersectXYTool::Create(
+            0, name, LineTypeSolidLine, DefaultLineWeight, ColorBlack, request.base_id, request.second_id, 5, 10,
+            true, context.scene, context.doc, context.data, parse, from);
+        id = tool != nullptr ? tool->getId() : NULL_ID;
+    }
+    return id;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Creates one of the point types besides endLine and alongLine.
+quint32 createOtherPoint(const PatternContext &context, PointRequest &request, QString &name)
+{
+    static const QStringList line_types{VToolNormal::ToolType, VToolBisector::ToolType,
+                                        VToolLineIntersect::ToolType, QStringLiteral("height"),
+                                        QStringLiteral("lineIntersectAxis"), QStringLiteral("curveIntersectAxis"),
+                                        QStringLiteral("shoulder")};
+    quint32 id = NULL_ID;
+    if (request.type == QLatin1String("cutCurve"))
+    {
+        id = createCutPoint(context, request, name);
+    }
+    else if (line_types.contains(request.type))
+    {
+        id = createLinePoint(context, request, name);
+    }
+    else
+    {
+        id = createRoundPoint(context, request, name);
+    }
+    return id;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 /// Checks the arguments of `add_point` and fills `request`; `request.error` is empty when they are fine.
 PointRequest parsePointRequest(const PatternContext &context, const QJsonObject &arguments)
 {
     PointRequest request;
     request.type = stringArg(arguments, "type");
     request.name = stringArg(arguments, "name");
-    request.length = stringArg(arguments, "length");
-    request.angle = stringArg(arguments, "angle");
+    request.length = formulaText(arguments, "length");
+    request.angle = formulaText(arguments, "angle");
+    request.radius1 = formulaText(arguments, "radius1").isEmpty() ? formulaText(arguments, "radius")
+                                                                  : formulaText(arguments, "radius1");
+    request.radius2 = formulaText(arguments, "radius2");
 
     QHash<QString, QSharedPointer<VInternalVariable>> variables = *context.data->DataVariables();
     const bool is_end_line = request.type == VToolEndLine::ToolType;
     const bool is_along_line = request.type == VToolAlongLine::ToolType;
-    if (!is_end_line && !is_along_line)
+    const bool is_other = otherPointParsers().contains(request.type);
+    if (!is_end_line && !is_along_line && !is_other)
     {
-        request.error = QStringLiteral("Unsupported point type \"%1\". Supported: %2, %3.")
-                            .arg(request.type, VToolEndLine::ToolType, VToolAlongLine::ToolType);
+        request.error = QStringLiteral("Unsupported point type \"%1\". Supported: %2, %3, %4.")
+                            .arg(request.type, VToolEndLine::ToolType, VToolAlongLine::ToolType,
+                                 otherPointParsers().keys().join(QStringLiteral(", ")));
     }
     else if (request.name.isEmpty())
     {
@@ -419,7 +1192,16 @@ PointRequest parsePointRequest(const PatternContext &context, const QJsonObject 
                             .arg(request.name);
     }
 
-    if (request.error.isEmpty() && pointArg(context, arguments, "base_point_id", request.base_id, request.error))
+    if (request.error.isEmpty() && is_other)
+    {
+        if (request.type == VToolNormal::ToolType && request.angle.isEmpty())
+        {
+            request.angle = QStringLiteral("0");
+        }
+        otherPointParsers().value(request.type)(context, arguments, variables, request);
+    }
+    else if (request.error.isEmpty()
+             && pointArg(context, arguments, "base_point_id", request.base_id, request.error))
     {
         if (is_end_line)
         {
@@ -463,7 +1245,12 @@ quint32 createPoint(const PatternContext &context, const PointRequest &request, 
     stack->beginMacro(QObject::tr("MCP: add point %1").arg(name));
     try
     {
-        if (request.type == VToolEndLine::ToolType)
+        PointRequest mutable_request = request;
+        if (otherPointParsers().contains(request.type))
+        {
+            new_id = createOtherPoint(context, mutable_request, name);
+        }
+        else if (request.type == VToolEndLine::ToolType)
         {
             VToolEndLine *tool = VToolEndLine::Create(0, name, LineTypeSolidLine, DefaultLineWeight,
                                                       ColorBlack, length, angle, request.base_id, 5,
@@ -3551,35 +4338,126 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
                        "variable is written as its 'reference' (#name) and a measurement by its name."),
         emptySchema(), [](const QJsonObject &arguments) { return PatternEditor::listVariables(arguments); }));
 
+    const QJsonObject crossing_property{
+        {QStringLiteral("type"), QStringLiteral("string")},
+        {QStringLiteral("enum"), QJsonArray{QStringLiteral("first"), QStringLiteral("second")}},
+        {QStringLiteral("description"),
+         QStringLiteral("Circle, arc and tangent types: which of the two solutions (default first).")}};
     QJsonObject point_properties;
-    point_properties.insert(QStringLiteral("type"),
-                            QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
-                                        {QStringLiteral("enum"), QJsonArray{VToolEndLine::ToolType,
-                                                                            VToolAlongLine::ToolType}},
-                                        {QStringLiteral("description"), QStringLiteral("Kind of point to add.")}});
+    point_properties.insert(
+        QStringLiteral("type"),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                    {QStringLiteral("enum"), QJsonArray::fromStringList(
+                         QStringList{VToolEndLine::ToolType, VToolAlongLine::ToolType}
+                         + otherPointParsers().keys())},
+                    {QStringLiteral("description"), QStringLiteral("Kind of point to add.")}});
     point_properties.insert(QStringLiteral("base_point_id"),
-                            idProperty(QStringLiteral("Id of the point to start from.")));
+                            idProperty(QStringLiteral("endLine, alongLine, normal, height, lineIntersectAxis, "
+                                                      "curveIntersectAxis: id of the point to start from.")));
     point_properties.insert(QStringLiteral("second_point_id"),
-                            idProperty(QStringLiteral("alongLine: id of the point that gives the line direction.")));
+                            idProperty(QStringLiteral("alongLine, normal: id of the point that gives the line "
+                                                      "direction. lineIntersectAxis: second line point.")));
+    point_properties.insert(QStringLiteral("first_point_id"),
+                            idProperty(QStringLiteral("bisector: first angle point. lineIntersectAxis: first line "
+                                                      "point. triangle: first point.")));
+    point_properties.insert(QStringLiteral("vertex_point_id"), idProperty(QStringLiteral("bisector: angle vertex.")));
+    point_properties.insert(QStringLiteral("third_point_id"),
+                            idProperty(QStringLiteral("bisector: third angle point.")));
+    for (const char *key : {"line1_point1_id", "line1_point2_id", "line2_point1_id", "line2_point2_id",
+                            "line_point1_id", "line_point2_id", "shoulder_point_id", "axis_point1_id",
+                            "axis_point2_id", "x_from_point_id", "y_from_point_id", "curve_id", "center1_point_id",
+                            "center2_point_id", "center_point_id", "tangent_point_id", "first_arc_id",
+                            "second_arc_id", "arc_id", "first_curve_id", "second_curve_id"})
+    {
+        point_properties.insert(QLatin1String(key),
+                                idProperty(QStringLiteral("Used by some of the types above (see the description of "
+                                                          "the tool).")));
+    }
+    point_properties.insert(QStringLiteral("from"),
+                            QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                        {QStringLiteral("enum"), QJsonArray{QStringLiteral("start"),
+                                                                            QStringLiteral("end")}},
+                                        {QStringLiteral("description"),
+                                         QStringLiteral("cutCurve: count the length from the start (default) or "
+                                                        "the end.")}});
+    for (const char *key : {"radius", "radius1", "radius2"})
+    {
+        point_properties.insert(QLatin1String(key),
+                                stringProperty(QStringLiteral("Radius of the circle (circle types), number or "
+                                                              "formula, greater than 0.")));
+    }
+    point_properties.insert(QStringLiteral("crossing"), crossing_property);
+    point_properties.insert(QStringLiteral("vertical"),
+                            QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                        {QStringLiteral("enum"), QJsonArray{QStringLiteral("highest"),
+                                                                            QStringLiteral("lowest")}}});
+    point_properties.insert(QStringLiteral("horizontal"),
+                            QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                        {QStringLiteral("enum"), QJsonArray{QStringLiteral("leftmost"),
+                                                                            QStringLiteral("rightmost")}}});
     point_properties.insert(QStringLiteral("length"),
-                            stringProperty(QStringLiteral("Number or formula in the pattern unit, e.g. \"10\".")));
+                            stringProperty(QStringLiteral("endLine, alongLine, normal, bisector, cutCurve, "
+                                                          "shoulder: number or formula in the pattern unit, e.g. "
+                                                          "\"10\".")));
     point_properties.insert(QStringLiteral("angle"),
-                            stringProperty(QStringLiteral("endLine only: number or formula in degrees (0 = right, "
-                                                          "90 = up, 180 = left, 270 = down on the screen).")));
+                            stringProperty(QStringLiteral("endLine (required), normal (optional), lineIntersectAxis "
+                                                          "and curveIntersectAxis (required): number or formula in "
+                                                          "degrees (0 = right, 90 = up, 180 = left, 270 = down on "
+                                                          "the screen).")));
     point_properties.insert(QStringLiteral("name"),
                             stringProperty(QStringLiteral("Optional point name; generated when omitted.")));
     registry.registerTool(editingTool(
         QStringLiteral("add_point"),
-        QStringLiteral("Adds one point to the active draft block; it is one undo step. Types: endLine = point at "
-                       "'length' and 'angle' from 'base_point_id'; alongLine = point on the line from "
-                       "'base_point_id' towards 'second_point_id' at distance 'length' from the base point "
-                       "('CurrentLength' = the whole line length may be used in the formula). Lengths may use "
-                       "measurements and variables. Call list_objects first to get the ids. Errors leave the "
-                       "pattern unchanged."),
+        QStringLiteral("Adds one point to the active draft block; it is one undo step. Lengths are in the pattern "
+                       "unit and may be formulas using measurements and variables. Angles are in degrees. Types:\n"
+                       "- endLine: point at 'length' and 'angle' from 'base_point_id'.\n"
+                       "- alongLine: point on the line from 'base_point_id' towards 'second_point_id' at distance "
+                       "'length' from the base point ('CurrentLength' = the whole line length may be used in the "
+                       "formula).\n"
+                       "- normal: point at 'length' from 'base_point_id' on the perpendicular to the line "
+                       "'base_point_id' -> 'second_point_id'. A positive length goes to the left of the direction "
+                       "base -> second as seen on the screen (up for a line pointing right), a negative length to "
+                       "the right; optional 'angle' turns that direction further (default 0).\n"
+                       "- bisector: point at 'length' from 'vertex_point_id' on the bisector of the angle "
+                       "'first_point_id' - 'vertex_point_id' - 'third_point_id'.\n"
+                       "- lineIntersect: crossing point of the line 'line1_point1_id'-'line1_point2_id' with the "
+                       "line 'line2_point1_id'-'line2_point2_id' (no length; the lines must not be parallel).\n"
+                       "- height: foot of the perpendicular from 'base_point_id' onto the line "
+                       "'line_point1_id'-'line_point2_id' (the line is extended if needed).\n"
+                       "- lineIntersectAxis: where the line 'first_point_id'-'second_point_id' is crossed by an "
+                       "axis through 'base_point_id' at 'angle' degrees (0 = horizontal to the right).\n"
+                       "- curveIntersectAxis: where the curve or arc 'curve_id' is crossed by an axis through "
+                       "'base_point_id' at 'angle' degrees.\n"
+                       "- cutCurve: the point at 'length' along the spline, path or arc 'curve_id', counted from its "
+                       "start ('from' \"start\", default) or its end (\"end\"); 0 < length < curve length.\n"
+                       "- shoulder: on the line 'line_point1_id' -> 'line_point2_id', beyond line_point2, the point "
+                       "whose distance to 'shoulder_point_id' is 'length' (the classic shoulder point).\n"
+                       "- triangle: a point X on the axis 'axis_point1_id' -> 'axis_point2_id' from which the two "
+                       "points 'first_point_id' and 'second_point_id' are seen at a right angle (90 degrees at X). "
+                       "The axis must cross the segment between the two points; X is found by walking from that "
+                       "crossing in the direction axis_point1 -> axis_point2, so swapping the axis points gives the "
+                       "mirror solution on the other side.\n"
+                       "- intersectXY: the point with the x of 'x_from_point_id' and the y of 'y_from_point_id'.\n"
+                       "- intersectCircles: where the circle around 'center1_point_id' with 'radius1' meets the "
+                       "circle around 'center2_point_id' with 'radius2'; 'crossing' \"first\" (default) or "
+                       "\"second\" chooses one of the two intersections.\n"
+                       "- intersectCircleLine: where the circle around 'center_point_id' with 'radius' meets the "
+                       "line 'line_point1_id'-'line_point2_id' (the one on the segment if only one is).\n"
+                       "- tangentToCircle: the point where the tangent from 'tangent_point_id' touches the circle "
+                       "around 'center_point_id' with 'radius'; 'crossing' picks one of the two tangents.\n"
+                       "- intersectArcs: where the two arcs 'first_arc_id' and 'second_arc_id' meet; 'crossing' "
+                       "picks one of two intersections.\n"
+                       "- tangentToArc: the point where the tangent from 'tangent_point_id' touches the arc "
+                       "'arc_id'; 'crossing' picks one of the two tangents.\n"
+                       "- intersectCurves: where the curves or arcs 'first_curve_id' and 'second_curve_id' cross; "
+                       "if they cross more than once 'vertical' (highest, lowest) and 'horizontal' (leftmost, "
+                       "rightmost) choose which crossing.\n"
+                       "Call list_objects first to get the ids. Errors (unknown id, bad formula) leave the pattern "
+                       "unchanged. Points are not connected by lines unless the tool draws one to its base point; "
+                       "use add_line for further edges."),
         QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
                     {QStringLiteral("properties"), point_properties},
-                    {QStringLiteral("required"), QJsonArray{QStringLiteral("type"), QStringLiteral("base_point_id"),
-                                                            QStringLiteral("length")}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("type")}}},
         [](const QJsonObject &arguments) { return PatternEditor::addPoint(arguments); }));
 
     registry.registerTool(editingTool(
