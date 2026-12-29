@@ -87,10 +87,27 @@ McpIntegration::McpIntegration(QMainWindow *window)
     }
     PatternEditor::registerTools(m_registry);
     m_router.reset(new McpRouter(&m_registry, &m_instances, [this]() { return token(); }));
+    m_router->setLogger([this](const QString &tool, const McpInstance &target, bool is_error, bool is_local)
+    {
+        const QString result = is_error ? tr("error") : tr("ok");
+        emit activity(is_local ? QStringLiteral("%1: %2").arg(tool, result)
+                               : tr("%1 -> window %2: %3").arg(tool).arg(target.pid).arg(result));
+    });
     m_router->populate(&m_hub_registry);
 
     connect(m_server, &McpServer::listeningChanged, this, [this](bool) { emit stateChanged(); });
     connect(m_hub_server, &McpServer::listeningChanged, this, [this](bool) { emit stateChanged(); });
+    connect(m_hub_server, &McpServer::clientInitialized, this, [this](const QString &name, const QString &)
+    {
+        m_client_name = name;
+        emit activity(tr("Client connected: %1").arg(name));
+        emit stateChanged();
+    });
+    connect(m_hub_server, &McpServer::requestReceived, this,
+            [this](const QString &) { m_last_request = QDateTime::currentDateTime(); });
+    // Calls that the hub of another window routed to this window.
+    connect(m_server, &McpServer::toolCalled, this, [this](const QString &tool, bool is_error)
+            { emit activity(QStringLiteral("%1: %2").arg(tool, is_error ? tr("error") : tr("ok"))); });
     m_timer.setInterval(tick_interval_ms);
     connect(&m_timer, &QTimer::timeout, this, &McpIntegration::tick);
     window->installEventFilter(this);
@@ -283,6 +300,18 @@ QString McpIntegration::statusText() const
         text = tr("port %1 is used by another program").arg(port());
     }
     return text;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QString McpIntegration::clientName() const
+{
+    return m_client_name;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QDateTime McpIntegration::lastRequest() const
+{
+    return m_last_request;
 }
 
 //---------------------------------------------------------------------------------------------------------------------

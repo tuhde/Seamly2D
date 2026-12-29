@@ -27,6 +27,7 @@
 #ifndef MCP_INTEGRATION_H
 #define MCP_INTEGRATION_H
 
+#include <QDateTime>
 #include <QList>
 #include <QObject>
 #include <QString>
@@ -77,6 +78,12 @@ public:
     /// Short text for the dialog: where the clients connect, or why they cannot.
     QString statusText() const;
 
+    /// Name the last client reported when it connected; empty until one did.
+    QString clientName() const;
+    /// When a client last sent a request to the public port (invalid until one did). HTTP has no connection to
+    /// watch, so this is how a user interface can tell whether a client is still there.
+    QDateTime lastRequest() const;
+
     /// All open Seamly2D windows that run the server (this one included).
     QList<McpInstance> windows() const;
 
@@ -95,6 +102,8 @@ public:
 signals:
     /// The servers started or stopped, or the open windows changed.
     void stateChanged();
+    /// A line for a log (client connected, tool called), without time stamp.
+    void activity(const QString &message);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -119,6 +128,8 @@ private:
     std::unique_ptr<McpRouter> m_router;
     QTimer               m_timer;
     QString              m_last_error;
+    QString              m_client_name;
+    QDateTime            m_last_request;
     qint64               m_last_activated = 0;
     quint16              m_public_port = 0;
     bool                 m_is_running = false;
