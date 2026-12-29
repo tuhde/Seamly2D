@@ -75,6 +75,15 @@ public:
     /// Tool `update_piece`: changes name, cutting instructions or seam allowance of a piece as one undo step.
     static McpToolResult updatePiece(const QJsonObject &arguments);
 
+    /// Tool `set_grainline`: shows, sets or hides the grainline of a piece as one undo step.
+    static McpToolResult setGrainline(const QJsonObject &arguments);
+
+    /// Tool `add_anchor_point`: adds a point of the drawing to a piece as an anchor point, as one undo step.
+    static McpToolResult addAnchorPoint(const QJsonObject &arguments);
+
+    /// Tool `add_internal_path`: adds a line inside a piece through points, curves and arcs as one undo step.
+    static McpToolResult addInternalPath(const QJsonObject &arguments);
+
     /// Tool `delete_piece`: deletes a piece as one undo step.
     static McpToolResult deletePiece(const QJsonObject &arguments);
 

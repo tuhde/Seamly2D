@@ -58,9 +58,13 @@
 #include "../../../libs/vpatterndb/variables/vlinelength.h"
 #include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toollinepoint/vtoolalongline.h"
 #include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toollinepoint/vtoolendline.h"
+#include "../../../libs/vpatterndb/floatItemData/vgrainlinedata.h"
 #include "../../../libs/vpatterndb/floatItemData/vpiecelabeldata.h"
 #include "../../../libs/vpatterndb/vpiece.h"
 #include "../../../libs/vpatterndb/vpiecenode.h"
+#include "../../../libs/vpatterndb/vpiecepath.h"
+#include "../../../libs/vtools/tools/nodeDetails/anchorpoint_tool.h"
+#include "../../../libs/vtools/tools/nodeDetails/internal_path_tool.h"
 #include "../../../libs/vtools/tools/pattern_piece_tool.h"
 #include "../../../libs/vtools/tools/vabstracttool.h"
 #include "../../../libs/vtools/tools/drawTools/toolcurve/vtoolarc.h"
@@ -2045,6 +2049,27 @@ QJsonObject pieceJson(const VContainer *data, quint32 id, const VPiece &piece)
     {
         result.insert(QStringLiteral("annotation"), label.GetAnnotation());
     }
+    const VGrainlineData &grainline = piece.GetGrainlineGeometry();
+    result.insert(QStringLiteral("grainline"),
+                  grainline.IsVisible()
+                      ? QJsonObject{{QStringLiteral("visible"), true},
+                                    {QStringLiteral("angle"), grainline.getRotation()},
+                                    {QStringLiteral("length"), grainline.getLength()}}
+                      : QJsonObject{{QStringLiteral("visible"), false}});
+    QJsonArray anchors;
+    for (const quint32 anchor : piece.getAnchors())
+    {
+        try
+        {
+            anchors.append(QJsonObject{{QStringLiteral("name"), piece_data->GeometricObject<VPointF>(anchor)->name()}});
+        }
+        catch (const VException &)
+        {
+            // An anchor point that cannot be resolved is left out.
+        }
+    }
+    result.insert(QStringLiteral("anchorPoints"), anchors);
+    result.insert(QStringLiteral("internalPaths"), piece.getInternalPaths().size());
     try
     {
         const QVector<QPointF> outline = piece.mainPathPoints(piece_data);
@@ -2112,9 +2137,10 @@ QString seamAllowanceWidth(const PatternContext &context, const QJsonObject &arg
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-/// Reads the outline of `add_piece`: the nodes in order. Sets `error` and leaves `nodes` incomplete when an entry is
-/// not usable.
-void readOutline(const PatternContext &context, const QJsonArray &entries, QVector<VPieceNode> &nodes, QString &error)
+/// Reads the nodes of an outline or an internal path (`what`) in order. Sets `error` and leaves `nodes` incomplete when
+/// an entry is not usable.
+void readOutline(const PatternContext &context, const QJsonArray &entries, const QString &what,
+                 QVector<VPieceNode> &nodes, QString &error)
 {
     QSet<quint32> used;
     int point_nodes = 0;
@@ -2141,9 +2167,9 @@ void readOutline(const PatternContext &context, const QJsonArray &entries, QVect
                 type = object.isNull() ? Tool::LAST_ONE_DO_NOT_USE : nodeTypeFor(object->getType());
                 if (type == Tool::LAST_ONE_DO_NOT_USE)
                 {
-                    error = QStringLiteral("nodes[%1] = %2 cannot be part of an outline (use points, curves and "
-                                           "arcs; straight edges between consecutive points need no entry).")
-                                .arg(i).arg(id);
+                    error = QStringLiteral("nodes[%1] = %2 cannot be part of a %3 (use points, curves and arcs; "
+                                           "straight edges between consecutive points need no entry).")
+                                .arg(i).arg(id).arg(what);
                 }
             }
             catch (const VException &)
@@ -2161,16 +2187,16 @@ void readOutline(const PatternContext &context, const QJsonArray &entries, QVect
     }
     if (error.isEmpty() && point_nodes < 2)
     {
-        error = QStringLiteral("The outline needs at least 2 points.");
+        error = QStringLiteral("The %1 needs at least 2 points.").arg(what);
     }
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-/// Curves and arcs are drawn from one end to the other: flips them when they run against the outline direction,
-/// unless the caller said how to run them.
-void orientCurves(const PatternContext &context, const QJsonArray &entries, QVector<VPieceNode> &nodes)
+/// Curves and arcs are drawn from one end to the other: flips them when they run against the direction of the outline
+/// (`closed`) or path, unless the caller said how to run them.
+void orientCurves(const PatternContext &context, const QJsonArray &entries, bool closed, QVector<VPieceNode> &nodes)
 {
-    for (int i = 0; i < nodes.size(); ++i)
+    for (int i = closed ? 0 : 1; i < nodes.size(); ++i)
     {
         const bool explicit_reverse = entries.at(i).isObject()
                                       && entries.at(i).toObject().contains(QStringLiteral("reverse"));
@@ -2400,11 +2426,11 @@ McpToolResult PatternEditor::addPiece(const QJsonObject &arguments)
     }
     if (error.isEmpty())
     {
-        readOutline(context, entries, nodes, error);
+        readOutline(context, entries, QStringLiteral("outline"), nodes, error);
     }
     if (error.isEmpty())
     {
-        orientCurves(context, entries, nodes);
+        orientCurves(context, entries, true, nodes);
         width = seamAllowanceWidth(context, arguments, width_value, error);
     }
     if (error.isEmpty())
@@ -2506,6 +2532,286 @@ McpToolResult PatternEditor::updatePiece(const QJsonObject &arguments)
         result = applyPieceChange(ref, piece, QObject::tr("MCP: change piece %1").arg(ref.piece.GetName()),
                                   QStringLiteral("Changed piece \"%1\". Undo restores the old values.")
                                       .arg(piece.GetName()));
+    }
+    return result;
+}
+
+namespace
+{
+const QStringList arrow_types{QStringLiteral("both"), QStringLiteral("top"), QStringLiteral("bottom")};
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Arguments of a `set_grainline` call that shows the grainline, checked by `parseGrainlineRequest`.
+struct GrainlineRequest
+{
+    QString angle;
+    QString length;
+    QString arrow_length;
+    QString arrows;
+    double  length_value = 0;
+    QString error;
+};
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Reads angle, length and arrows of a grainline; what is missing gets a default: vertical, 60 % of the piece height,
+/// an arrow of 5 mm at both ends.
+GrainlineRequest parseGrainlineRequest(const PieceRef &ref, const QJsonObject &arguments)
+{
+    GrainlineRequest request;
+    const QRectF box = QPolygonF(ref.piece.mainPathPoints(ref.data)).boundingRect();
+    request.angle = formulaArg(arguments, "angle");
+    request.length = formulaArg(arguments, "length");
+    request.arrow_length = formulaArg(arguments, "arrow_length");
+    request.arrows = stringArg(arguments, "arrows").isEmpty() ? QStringLiteral("both")
+                                                              : stringArg(arguments, "arrows").toLower();
+    if (request.angle.isEmpty())
+    {
+        request.angle = QStringLiteral("90");
+    }
+    if (request.length.isEmpty())
+    {
+        request.length = QString::number(qRound(qApp->fromPixel(box.height()) * 0.6 * 10) / 10.0);
+    }
+    if (request.arrow_length.isEmpty())
+    {
+        request.arrow_length = QString::number(UnitConvertor(5.0, Unit::Mm, qApp->patternUnit()));
+    }
+
+    double ignored = 0;
+    const QHash<QString, QSharedPointer<VInternalVariable>> variables = *ref.data->DataVariables();
+    if (!arrow_types.contains(request.arrows))
+    {
+        request.error = QStringLiteral("'arrows' must be one of: %1.").arg(arrow_types.join(QStringLiteral(", ")));
+    }
+    else if (formulaValue(variables, QStringLiteral("angle"), request.angle, ignored, request.error)
+             && formulaValue(variables, QStringLiteral("length"), request.length, request.length_value, request.error)
+             && request.length_value <= 0)
+    {
+        request.error = QStringLiteral("'length' must be greater than 0.");
+    }
+    if (request.error.isEmpty())
+    {
+        formulaValue(variables, QStringLiteral("arrow_length"), request.arrow_length, ignored, request.error);
+    }
+    return request;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The pen style named by an `add_internal_path` call; `ok` is false for an unknown name.
+Qt::PenStyle penStyleNamed(const QString &name, bool &ok)
+{
+    static const QMap<QString, Qt::PenStyle> styles{{QStringLiteral("solid"), Qt::SolidLine},
+                                                    {QStringLiteral("dash"), Qt::DashLine},
+                                                    {QStringLiteral("dot"), Qt::DotLine},
+                                                    {QStringLiteral("dash_dot"), Qt::DashDotLine}};
+    ok = styles.contains(name);
+    return styles.value(name, Qt::DashLine);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Creates the internal path like the Internal path tool dialog does. Returns true, or sets `error`.
+bool createInternalPath(const PatternContext &context, const PieceRef &ref, VPiecePath path, QString &error)
+{
+    bool created = false;
+    VMainGraphicsScene *scene = pieceScene();
+    if (scene == nullptr)
+    {
+        error = QStringLiteral("The Seamly2D main window is not available.");
+    }
+    else
+    {
+        QUndoStack *stack = qApp->getUndoStack();
+        stack->beginMacro(QObject::tr("MCP: add internal path to %1").arg(ref.piece.GetName()));   // ended by the tool
+        try
+        {
+            path.setNodes(ToolAccess::PrepareNodes(path, scene, context.doc, context.data));
+            created = InternalPathTool::Create(NULL_ID, path, ref.id, scene, context.doc, context.data,
+                                               Document::FullParse, Source::FromGui) != nullptr;
+            if (!created)
+            {
+                stack->endMacro();
+                error = QStringLiteral("The internal path could not be added.");
+            }
+        }
+        catch (const VException &exception)
+        {
+            stack->endMacro();
+            error = QStringLiteral("Could not add the internal path: %1").arg(exception.ErrorMessage());
+        }
+    }
+    return created;
+}
+} // namespace
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::setGrainline(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    const PieceRef ref = findPiece(arguments);
+    VPiece piece = ref.piece;
+    if (!ref.error.isEmpty())
+    {
+        result = McpToolResult::error(ref.error);
+    }
+    else if (arguments.contains(QStringLiteral("visible")) && !arguments.value(QStringLiteral("visible")).toBool(true))
+    {
+        piece.GetGrainlineGeometry().SetVisible(false);
+        result = applyPieceChange(ref, piece, QObject::tr("MCP: hide grainline of %1").arg(piece.GetName()),
+                                  QStringLiteral("Hid the grainline of piece \"%1\".").arg(piece.GetName()));
+    }
+    else
+    {
+        const GrainlineRequest request = parseGrainlineRequest(ref, arguments);
+        if (!request.error.isEmpty())
+        {
+            result = McpToolResult::error(request.error);
+        }
+        else
+        {
+            VGrainlineData &grainline = piece.GetGrainlineGeometry();
+            const QRectF box = QPolygonF(piece.mainPathPoints(ref.data)).boundingRect();
+            grainline.SetVisible(true);
+            grainline.setRotation(request.angle);
+            grainline.setLength(request.length);
+            grainline.setArrowLength(request.arrow_length);
+            grainline.setArrowType(static_cast<ArrowType>(arrow_types.indexOf(request.arrows)));
+            // A grainline without anchor points sits at a position; put it in the middle of the piece, like the piece
+            // dialog.
+            grainline.setCenterAnchorPoint(NULL_ID);
+            grainline.setTopAnchorPoint(NULL_ID);
+            grainline.setBottomAnchorPoint(NULL_ID);
+            grainline.SetPos(QPointF(box.center().x(), box.center().y() + qApp->toPixel(request.length_value) / 2.0));
+            result = applyPieceChange(ref, piece, QObject::tr("MCP: set grainline of %1").arg(piece.GetName()),
+                                      QStringLiteral("Set the grainline of piece \"%1\" (angle %2, length %3). Undo "
+                                                     "removes it.").arg(piece.GetName(), request.angle,
+                                                                        request.length));
+        }
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::addAnchorPoint(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    const PatternContext context = currentContext(true);
+    const PieceRef ref = context.isValid() ? findPiece(arguments) : PieceRef();
+    QString error = context.isValid() ? ref.error : context.error;
+    quint32 point_id = NULL_ID;
+    QString point_name;
+    if (error.isEmpty() && pointArg(context, arguments, "point_id", point_id, error))
+    {
+        point_name = context.data->GetGObject(point_id)->name();
+        for (const quint32 anchor : ref.piece.getAnchors())
+        {
+            try
+            {
+                if (context.data->GetGObject(anchor)->name() == point_name)
+                {
+                    error = QStringLiteral("Point %1 is already an anchor point of piece \"%2\".")
+                                .arg(point_name, ref.piece.GetName());
+                }
+            }
+            catch (const VException &)
+            {
+                // An anchor point that cannot be resolved cannot be the same point.
+            }
+        }
+    }
+
+    AnchorPointTool *created = nullptr;
+    if (error.isEmpty())
+    {
+        QUndoStack *stack = qApp->getUndoStack();
+        stack->beginMacro(QObject::tr("MCP: add anchor point %1").arg(point_name));
+        try
+        {
+            created = AnchorPointTool::Create(0, point_id, ref.id, context.doc, context.data, Document::FullParse,
+                                              Source::FromGui);
+        }
+        catch (const VException &exception)
+        {
+            error = QStringLiteral("Could not add the anchor point: %1").arg(exception.ErrorMessage());
+        }
+        stack->endMacro();
+        if (error.isEmpty() && created == nullptr)
+        {
+            error = QStringLiteral("The anchor point could not be added.");
+        }
+    }
+
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else
+    {
+        context.doc->LiteParseTree(Document::LiteParse);   // the anchor point tool does not refresh the piece itself
+        const int count = context.data->GetPiece(ref.id).getAnchors().size();
+        result = McpToolResult::ok(QStringLiteral("Added anchor point %1 to piece \"%2\" (now %3 anchor point(s)). "
+                                                  "Undo removes it.").arg(point_name, ref.piece.GetName()).arg(count),
+                                   QJsonObject{{QStringLiteral("piece_id"), static_cast<qint64>(ref.id)},
+                                               {QStringLiteral("point"), point_name},
+                                               {QStringLiteral("anchorPoints"), count}});
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::addInternalPath(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    const PatternContext context = currentContext(true);
+    const PieceRef ref = context.isValid() ? findPiece(arguments) : PieceRef();
+    QString error = context.isValid() ? ref.error : context.error;
+    const QJsonArray entries = arguments.value(QStringLiteral("nodes")).toArray();
+    const QString line_type = stringArg(arguments, "line_type").isEmpty() ? QStringLiteral("dash")
+                                                                          : stringArg(arguments, "line_type").toLower();
+    bool style_known = false;
+    const Qt::PenStyle style = penStyleNamed(line_type, style_known);
+    QVector<VPieceNode> nodes;
+    if (error.isEmpty() && (!arguments.value(QStringLiteral("nodes")).isArray() || entries.size() < 2))
+    {
+        error = QStringLiteral("'nodes' is required: at least 2 ids of points (and curves between them) in the order "
+                               "the path runs.");
+    }
+    else if (error.isEmpty() && !style_known)
+    {
+        error = QStringLiteral("'line_type' must be one of: solid, dash, dot, dash_dot.");
+    }
+    if (error.isEmpty())
+    {
+        readOutline(context, entries, QStringLiteral("path"), nodes, error);
+    }
+
+    VPiecePath path;
+    if (error.isEmpty())
+    {
+        orientCurves(context, entries, false, nodes);
+        path.setType(PiecePathType::InternalPath);
+        path.setNodes(nodes);
+        path.setName(stringArg(arguments, "name").isEmpty() ? QStringLiteral("Internal path")
+                                                            : stringArg(arguments, "name"));
+        path.setLineType(style);
+        path.setLineColor(ColorBlack);
+        path.setLineWeight(DefaultLineWeight);
+        path.setCutPath(arguments.value(QStringLiteral("cut")).toBool(false));
+        createInternalPath(context, ref, path, error);
+    }
+
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else
+    {
+        const int count = context.data->GetPiece(ref.id).getInternalPaths().size();
+        result = McpToolResult::ok(QStringLiteral("Added internal path \"%1\" to piece \"%2\" (now %3 internal "
+                                                  "path(s)). Undo removes it.")
+                                       .arg(path.getName(), ref.piece.GetName()).arg(count),
+                                   QJsonObject{{QStringLiteral("piece_id"), static_cast<qint64>(ref.id)},
+                                               {QStringLiteral("name"), path.getName()},
+                                               {QStringLiteral("internalPaths"), count}});
     }
     return result;
 }
@@ -2937,6 +3243,63 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
                     {QStringLiteral("properties"), update_piece_properties},
                     {QStringLiteral("required"), QJsonArray{QStringLiteral("piece_id")}}},
         [](const QJsonObject &arguments) { return PatternEditor::updatePiece(arguments); }));
+
+    registry.registerTool(editingTool(
+        QStringLiteral("set_grainline"),
+        QStringLiteral("Shows and sets the grainline of a piece, or hides it with visible=false; it is one undo step. "
+                       "Defaults: 'angle' 90 (degrees, 0 = right, 90 = up), 'length' 60 % of the piece height, "
+                       "'arrow_length' 5 mm, 'arrows' both (both, top or bottom). Angle and lengths may be "
+                       "formulas (pattern unit). The grainline is placed in the middle of the piece."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("piece_id"), idProperty(QStringLiteral("Piece id from list_pieces."))},
+                                 {QStringLiteral("visible"),
+                                  QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
+                                              {QStringLiteral("description"),
+                                               QStringLiteral("false hides the grainline.")}}},
+                                 {QStringLiteral("angle"), stringProperty(QStringLiteral("Direction, degrees."))},
+                                 {QStringLiteral("length"), stringProperty(QStringLiteral("Length, number or "
+                                                                                         "formula."))},
+                                 {QStringLiteral("arrow_length"), stringProperty(QStringLiteral("Arrow length."))},
+                                 {QStringLiteral("arrows"), stringProperty(QStringLiteral("both, top or "
+                                                                                        "bottom."))}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("piece_id")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::setGrainline(arguments); }));
+
+    registry.registerTool(editingTool(
+        QStringLiteral("add_anchor_point"),
+        QStringLiteral("Adds an anchor point to a piece: a point of the drawing that the piece carries along (for "
+                       "example for a pocket position or a label). It does not have to lie on the outline. "
+                       "'point_id' is the id of a point of the active draft block. One undo step; removing an "
+                       "anchor point is done with undo or in Seamly2D."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("piece_id"), idProperty(QStringLiteral("Piece id from list_pieces."))},
+                                 {QStringLiteral("point_id"), idProperty(QStringLiteral("Id of the point."))}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("piece_id"), QStringLiteral("point_id")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::addAnchorPoint(arguments); }));
+
+    registry.registerTool(editingTool(
+        QStringLiteral("add_internal_path"),
+        QStringLiteral("Adds an internal path to a piece: a line drawn inside the piece (a dart, a fold line, a "
+                       "pocket position) through the given points, in order; curves and arcs can be listed between "
+                       "their points. 'line_type' is dash (default), solid, dot or dash_dot; cut=true cuts the "
+                       "piece along the path. One undo step."),
+        QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("object")},
+            {QStringLiteral("properties"),
+             QJsonObject{{QStringLiteral("piece_id"), idProperty(QStringLiteral("Piece id from list_pieces."))},
+                         {QStringLiteral("nodes"),
+                          QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                                      {QStringLiteral("items"),
+                                       QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}}},
+                                      {QStringLiteral("description"), QStringLiteral("Object ids in path order.")}}},
+                         {QStringLiteral("name"), stringProperty(QStringLiteral("Name of the path."))},
+                         {QStringLiteral("line_type"), stringProperty(QStringLiteral("solid, dash, dot or "
+                                                                                    "dash_dot."))},
+                         {QStringLiteral("cut"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}}}},
+            {QStringLiteral("required"), QJsonArray{QStringLiteral("piece_id"), QStringLiteral("nodes")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::addInternalPath(arguments); }));
 
     registry.registerTool(deleteTool(
         QStringLiteral("delete_piece"),

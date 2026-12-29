@@ -640,3 +640,82 @@ void TST_McpApp::piecesAreCreatedChangedAndDeleted()
     QCOMPARE(ok(QStringLiteral("list_pieces")).value(QStringLiteral("pieces")).toArray().size(), 0);
 }
 
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::pieceDetailsGrainlineAnchorAndInternalPath()
+{
+    const int a = point(QStringLiteral("A")).value(QStringLiteral("id")).toInt();
+    const int b = point(QStringLiteral("B")).value(QStringLiteral("id")).toInt();
+    const int c = point(QStringLiteral("C")).value(QStringLiteral("id")).toInt();
+    const int top = point(QStringLiteral("T")).value(QStringLiteral("id")).toInt();
+    const int piece_id = ok(QStringLiteral("add_piece"),
+                            QJsonObject{{QStringLiteral("name"), QStringLiteral("Detail")},
+                                        {QStringLiteral("nodes"), QJsonArray{a, b, top}}})
+                             .value(QStringLiteral("id")).toInt();
+    const auto piece = [this, piece_id]()
+    {
+        const QJsonArray pieces = ok(QStringLiteral("list_pieces")).value(QStringLiteral("pieces")).toArray();
+        QJsonObject found;
+        for (const QJsonValue &entry : pieces)
+        {
+            if (entry.toObject().value(QStringLiteral("id")).toInt() == piece_id)
+            {
+                found = entry.toObject();
+            }
+        }
+        return found;
+    };
+
+    // The grainline: a default one is vertical and 60 % of the height (8 * 0.6 = 4.8); it can be set and hidden.
+    QVERIFY(!piece().value(QStringLiteral("grainline")).toObject().value(QStringLiteral("visible")).toBool());
+    ok(QStringLiteral("set_grainline"), QJsonObject{{QStringLiteral("piece_id"), piece_id}});
+    const QJsonObject grainline = piece().value(QStringLiteral("grainline")).toObject();
+    QVERIFY(grainline.value(QStringLiteral("visible")).toBool());
+    QVERIFY(isNear(grainline.value(QStringLiteral("length")).toString().toDouble(), 4.8));
+    ok(QStringLiteral("set_grainline"), QJsonObject{{QStringLiteral("piece_id"), piece_id},
+                                                    {QStringLiteral("angle"), QStringLiteral("45")},
+                                                    {QStringLiteral("length"), QStringLiteral("3")},
+                                                    {QStringLiteral("arrows"), QStringLiteral("top")}});
+    QVERIFY(isNear(piece().value(QStringLiteral("grainline")).toObject().value(QStringLiteral("length"))
+                       .toString().toDouble(), 3.0));
+    fails(QStringLiteral("set_grainline"), QJsonObject{{QStringLiteral("piece_id"), piece_id},
+                                                       {QStringLiteral("arrows"), QStringLiteral("left")}});
+    fails(QStringLiteral("set_grainline"), QJsonObject{{QStringLiteral("piece_id"), piece_id},
+                                                       {QStringLiteral("length"), QStringLiteral("0")}});
+    fails(QStringLiteral("set_grainline"), QJsonObject{{QStringLiteral("piece_id"), 9999}});
+    ok(QStringLiteral("set_grainline"), QJsonObject{{QStringLiteral("piece_id"), piece_id},
+                                                    {QStringLiteral("visible"), false}});
+    QVERIFY(!piece().value(QStringLiteral("grainline")).toObject().value(QStringLiteral("visible")).toBool());
+
+    // An anchor point is a point of the drawing that the piece carries along; each point only once.
+    QCOMPARE(piece().value(QStringLiteral("anchorPoints")).toArray().size(), 0);
+    ok(QStringLiteral("add_anchor_point"), QJsonObject{{QStringLiteral("piece_id"), piece_id},
+                                                       {QStringLiteral("point_id"), c}});
+    QCOMPARE(piece().value(QStringLiteral("anchorPoints")).toArray().size(), 1);
+    fails(QStringLiteral("add_anchor_point"), QJsonObject{{QStringLiteral("piece_id"), piece_id},
+                                                          {QStringLiteral("point_id"), c}});
+    fails(QStringLiteral("add_anchor_point"), QJsonObject{{QStringLiteral("piece_id"), piece_id},
+                                                          {QStringLiteral("point_id"), 9999}});
+
+    // An internal path runs inside the piece through the given points.
+    QCOMPARE(piece().value(QStringLiteral("internalPaths")).toInt(), 0);
+    ok(QStringLiteral("add_internal_path"), QJsonObject{{QStringLiteral("piece_id"), piece_id},
+                                                        {QStringLiteral("nodes"), QJsonArray{c, top}},
+                                                        {QStringLiteral("name"), QStringLiteral("Fold")},
+                                                        {QStringLiteral("line_type"), QStringLiteral("solid")}});
+    QCOMPARE(piece().value(QStringLiteral("internalPaths")).toInt(), 1);
+    fails(QStringLiteral("add_internal_path"), QJsonObject{{QStringLiteral("piece_id"), piece_id},
+                                                           {QStringLiteral("nodes"), QJsonArray{c}}});
+    fails(QStringLiteral("add_internal_path"), QJsonObject{{QStringLiteral("piece_id"), piece_id},
+                                                           {QStringLiteral("nodes"), QJsonArray{c, c}}});
+    fails(QStringLiteral("add_internal_path"), QJsonObject{{QStringLiteral("piece_id"), piece_id},
+                                                           {QStringLiteral("nodes"), QJsonArray{c, top}},
+                                                           {QStringLiteral("line_type"), QStringLiteral("wavy")}});
+    QCOMPARE(piece().value(QStringLiteral("internalPaths")).toInt(), 1);
+
+    // Undo takes the internal path away again; redo brings it back.
+    ok(QStringLiteral("undo"));
+    QCOMPARE(piece().value(QStringLiteral("internalPaths")).toInt(), 0);
+    ok(QStringLiteral("redo"));
+    QCOMPARE(piece().value(QStringLiteral("internalPaths")).toInt(), 1);
+}
+

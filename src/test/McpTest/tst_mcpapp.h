@@ -61,6 +61,7 @@ private slots:
     void updateObjectChangesAndValidates();
     void variablesAreCreatedChangedAndDeleted();
     void piecesAreCreatedChangedAndDeleted();
+    void pieceDetailsGrainlineAnchorAndInternalPath();
 
 private:
     QString     appBinary() const;
