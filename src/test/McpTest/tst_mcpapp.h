@@ -65,6 +65,7 @@ private slots:
     void notchesCornersAndLabels();
     void draftBlocksAreAddedRenamedAndDeleted();
     void savePatternWritesTheFile();
+    void viewToolsZoomSwitchAndTakePictures();
 
 private:
     QString     appBinary() const;

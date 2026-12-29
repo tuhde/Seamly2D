@@ -3988,6 +3988,56 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
             {QStringLiteral("required"), QJsonArray{QStringLiteral("piece_id")}}},
         [](const QJsonObject &arguments) { return PatternEditor::setLabel(arguments); }));
 
+    registry.registerTool(readOnlyTool(
+        QStringLiteral("fit_view"),
+        QStringLiteral("Zooms the canvas so that the user sees what you worked on; call it after drawing. target "
+                       "\"all\" (default) is the toolbar's Zoom fit: everything in the current view, all draft "
+                       "blocks. \"block\" is Zoom selected in the draft view: only the active draft block. \"piece\" "
+                       "zooms to one piece in the piece view (give piece_id from list_pieces). Does not change the "
+                       "pattern."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("target"),
+                                  QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                              {QStringLiteral("enum"), QJsonArray{QStringLiteral("all"),
+                                                                                  QStringLiteral("block"),
+                                                                                  QStringLiteral("piece")}}}},
+                                 {QStringLiteral("piece_id"),
+                                  idProperty(QStringLiteral("target \"piece\": id of the piece to show."))}}}},
+        [](const QJsonObject &arguments) { return PatternEditor::fitView(arguments); }));
+
+    registry.registerTool(readOnlyTool(
+        QStringLiteral("show_mode"),
+        QStringLiteral("Switches what the Seamly2D window shows: \"draft\" (the construction drawing) or \"piece\" "
+                       "(the pattern pieces; needs at least one piece). Does not change the pattern."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("mode"),
+                                  QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                              {QStringLiteral("enum"), QJsonArray{QStringLiteral("draft"),
+                                                                                  QStringLiteral("piece")}}}}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("mode")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::showMode(arguments); }));
+
+    registry.registerTool(readOnlyTool(
+        QStringLiteral("screenshot"),
+        QStringLiteral("Returns an image of what is drawn, so that you can check your work visually. Shows the view "
+                       "that is currently active (draft drawing or pattern pieces; switch with show_mode). area "
+                       "\"drawing\" (default) renders everything, independent of the user's zoom; \"window\" "
+                       "returns what the user currently sees. The image is at most max_size pixels on its longer "
+                       "side (default 1000). Does not change the pattern."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("area"),
+                                  QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                              {QStringLiteral("enum"), QJsonArray{QStringLiteral("drawing"),
+                                                                                  QStringLiteral("window")}}}},
+                                 {QStringLiteral("max_size"),
+                                  QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")},
+                                              {QStringLiteral("minimum"), 200},
+                                              {QStringLiteral("maximum"), 2000}}}}}},
+        [](const QJsonObject &arguments) { return PatternEditor::screenshot(arguments); }));
+
     registry.registerTool(editingTool(
         QStringLiteral("add_draft_block"),
         QStringLiteral("Creates a new draft block (a drawing area with its own base point) and makes it the active "

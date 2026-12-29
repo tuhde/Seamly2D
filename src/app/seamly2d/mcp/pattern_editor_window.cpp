@@ -29,19 +29,23 @@
 
 #include <functional>
 
+#include <QBuffer>
 #include <QCheckBox>
 #include <QDir>
 #include <QDomElement>
 #include <QDomNamedNodeMap>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QMessageBox>
+#include <QPainter>
 #include <QRegularExpression>
 #include <QSet>
 #include <QUndoStack>
 
 #include "../core/application_2d.h"
 #include "../mainwindow.h"
+#include "../xml/vpattern.h"
 #include "ui_mainwindow.h"
 #include "../../../libs/ifc/xml/vpatternconverter.h"
 #include "../../../libs/vgeometry/vpointf.h"
@@ -51,20 +55,32 @@
 #include "../../../libs/vpatterndb/vpiece.h"
 #include "../../../libs/vpatterndb/vpiecenode.h"
 #include "../../../libs/vpatterndb/vpiecepath.h"
+#include "../../../libs/vtools/tools/pattern_piece_tool.h"
 #include "../../../libs/vtools/undocommands/delete_draftblock.h"
 #include "../../../libs/vtools/undocommands/rename_draftblock.h"
 #include "../../../libs/vwidgets/mouse_coordinates.h"
 #include "../../../libs/vwidgets/vmaingraphicsscene.h"
+#include "../../../libs/vwidgets/vmaingraphicsview.h"
 
 namespace
 {
 const double rounding_factor = 1000.0;
+const int default_image_size = 1000;
+const int min_image_size = 200;
+const int max_image_size = 2000;
+const double image_margin = 0.04;   // of the longer side, around the drawing
 const QString autosave_postfix = QStringLiteral(".autosave");   // as in mainwindow.cpp
 
 //---------------------------------------------------------------------------------------------------------------------
 QString stringArg(const QJsonObject &arguments, const char *key)
 {
     return arguments.value(QLatin1String(key)).toString().trimmed();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+VPattern *currentPattern()
+{
+    return qobject_cast<VPattern *>(qApp->getCurrentDocument());
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -320,7 +336,226 @@ QString saveTarget(const QString &path, const QString &current, QString &error)
     }
     return target;
 }
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The scenes and the view of the main window, which only a friend can reach.
+struct ViewParts
+{
+    VMainGraphicsView  *view = nullptr;
+    VMainGraphicsScene *draft_scene = nullptr;
+    VMainGraphicsScene *piece_scene = nullptr;
+    int                 block_count = 0;
+};
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Zooms like the toolbar does. `target` is "all", "block" or "piece"; sets `error` when that is not possible.
+void zoomTo(const ViewParts &parts, const QString &target, quint32 piece_id, QString &error)
+{
+    if (parts.block_count == 0)
+    {
+        error = QStringLiteral("There is nothing to show yet.");
+    }
+    else if (target == QLatin1String("all"))
+    {
+        parts.view->zoomToFit();   // the toolbar's "Zoom fit"
+    }
+    else if (target == QLatin1String("block"))
+    {
+        // What the toolbar's "Zoom selected" does in the draft view.
+        const QRectF rect = currentPattern()->ActiveDrawBoundingRect();
+        if (qApp->getCurrentScene() != parts.draft_scene)
+        {
+            error = QStringLiteral("The draft block can only be shown in the draft view (switch with show_mode).");
+        }
+        else if (rect.isEmpty())
+        {
+            error = QStringLiteral("The active draft block has nothing to show yet.");
+        }
+        else
+        {
+            parts.view->zoomToRect(rect);
+        }
+    }
+    else if (target == QLatin1String("piece"))
+    {
+        QGraphicsItem *item = qobject_cast<PatternPieceTool *>(VAbstractPattern::getTool(piece_id));
+        if (qApp->getCurrentScene() != parts.piece_scene)
+        {
+            error = QStringLiteral("A piece can only be shown in the piece view (switch with show_mode).");
+        }
+        else if (item == nullptr)
+        {
+            error = QStringLiteral("There is no piece with id %1 (see list_pieces).").arg(piece_id);
+        }
+        else
+        {
+            QRectF rect = item->boundingRect();
+            rect.translate(item->scenePos());
+            parts.view->zoomToRect(rect);
+        }
+    }
+    else
+    {
+        error = QStringLiteral("Unknown target \"%1\". Use \"all\", \"block\" or \"piece\".").arg(target);
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// What the user currently sees, at most `max_size` pixels on the longer side.
+QImage windowImage(QGraphicsView *view, int max_size)
+{
+    QImage image = view->viewport()->grab().toImage();
+    if (qMax(image.width(), image.height()) > max_size)
+    {
+        image = image.scaled(max_size, max_size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    return image;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Everything in the scene, independent of the window size and zoom. Null when the scene is empty.
+QImage sceneImage(QGraphicsScene *scene, int max_size)
+{
+    QImage image;
+    QRectF source = scene->itemsBoundingRect();
+    if (source.isValid() && !source.isEmpty())
+    {
+        const double margin = qMax(source.width(), source.height()) * image_margin;
+        source.adjust(-margin, -margin, margin, margin);
+        const double scale = max_size / qMax(source.width(), source.height());
+        const QSize size(qMax(1, qRound(source.width() * scale)), qMax(1, qRound(source.height() * scale)));
+        image = QImage(size, QImage::Format_ARGB32);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setRenderHint(QPainter::TextAntialiasing);
+        scene->render(&painter, QRectF(QPointF(0, 0), QSizeF(size)), source, Qt::KeepAspectRatio);
+        painter.end();
+    }
+    return image;
+}
 } // namespace
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::fitView(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    QString error;
+    MainWindow *window = mainWindow(error);
+    const QString target = stringArg(arguments, "target").isEmpty() ? QStringLiteral("all")
+                                                                    : stringArg(arguments, "target");
+    const QJsonValue id = arguments.value(QStringLiteral("piece_id"));
+    if (window != nullptr && target == QLatin1String("piece") && (!id.isDouble() || id.toDouble() < 1))
+    {
+        error = QStringLiteral("'piece_id' is required for target \"piece\" (see list_pieces).");
+    }
+    if (error.isEmpty())
+    {
+        const ViewParts parts{window->ui->view, window->draftScene, window->pieceScene,
+                              window->draft_block_combobox->count()};
+        zoomTo(parts, target, static_cast<quint32>(id.toDouble()), error);
+    }
+
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else
+    {
+        static const QHash<QString, QString> what{{QStringLiteral("all"), QStringLiteral("the whole drawing")},
+                                                  {QStringLiteral("block"), QStringLiteral("the active draft block")},
+                                                  {QStringLiteral("piece"), QStringLiteral("the piece")}};
+        result = McpToolResult::ok(QStringLiteral("Zoomed the canvas to %1.").arg(what.value(target)));
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::showMode(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    QString error;
+    MainWindow *window = mainWindow(error);
+    const QString mode = stringArg(arguments, "mode");
+    if (window != nullptr && window->draft_block_combobox->count() == 0)
+    {
+        error = QStringLiteral("The pattern has no draft block yet.");
+    }
+    else if (window != nullptr && mode == QLatin1String("draft"))
+    {
+        window->showDraftMode(true);
+    }
+    else if (window != nullptr && mode == QLatin1String("piece"))
+    {
+        if (qApp->getCurrentData()->DataPieces()->isEmpty())
+        {
+            error = QStringLiteral("The pattern has no pieces yet; create one with add_piece first.");
+        }
+        else
+        {
+            window->showPieceMode(true);
+        }
+    }
+    else if (window != nullptr)
+    {
+        error = QStringLiteral("Unknown mode \"%1\". Use \"draft\" or \"piece\".").arg(mode);
+    }
+
+    result = error.isEmpty() ? McpToolResult::ok(QStringLiteral("The window now shows the %1 view.").arg(mode))
+                             : McpToolResult::error(error);
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::screenshot(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    QGraphicsScene *scene = qApp->getCurrentScene();
+    QGraphicsView *view = qApp->getSceneView();
+    const QString area = stringArg(arguments, "area").isEmpty() ? QStringLiteral("drawing")
+                                                                : stringArg(arguments, "area");
+    const int max_size = qBound(min_image_size, arguments.value(QStringLiteral("max_size")).toInt(default_image_size),
+                                max_image_size);
+    QImage image;
+    QString error;
+    if (scene == nullptr || view == nullptr)
+    {
+        error = QStringLiteral("No pattern is open in Seamly2D.");
+    }
+    else if (area != QLatin1String("drawing") && area != QLatin1String("window"))
+    {
+        error = QStringLiteral("'area' must be \"drawing\" (everything, independent of the zoom) or \"window\" "
+                               "(what the user currently sees).");
+    }
+    else
+    {
+        image = area == QLatin1String("window") ? windowImage(view, max_size) : sceneImage(scene, max_size);
+        if (image.isNull())
+        {
+            error = QStringLiteral("There is nothing to show yet.");
+        }
+    }
+
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    if (error.isEmpty() && !image.save(&buffer, "PNG"))
+    {
+        error = QStringLiteral("The image could not be created.");
+    }
+
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else
+    {
+        result = McpToolResult::ok(QStringLiteral("Screenshot (%1, %2 x %3 px). The y axis points down; x grows to "
+                                                  "the right.").arg(area).arg(image.width()).arg(image.height()));
+        result.image_png = png;
+    }
+    return result;
+}
 
 //---------------------------------------------------------------------------------------------------------------------
 McpToolResult PatternEditor::addDraftBlock(const QJsonObject &arguments)

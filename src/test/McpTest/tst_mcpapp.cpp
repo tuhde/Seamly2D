@@ -900,3 +900,36 @@ void TST_McpApp::savePatternWritesTheFile()
                                                        m_work_dir.path() + QStringLiteral("/missing/x.sm2d")}});
 }
 
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::viewToolsZoomSwitchAndTakePictures()
+{
+    // The window can be zoomed, switched and photographed without changing the pattern.
+    ok(QStringLiteral("fit_view"));
+    ok(QStringLiteral("fit_view"), QJsonObject{{QStringLiteral("target"), QStringLiteral("block")}});
+    fails(QStringLiteral("fit_view"), QJsonObject{{QStringLiteral("target"), QStringLiteral("nowhere")}});
+    fails(QStringLiteral("fit_view"), QJsonObject{{QStringLiteral("target"), QStringLiteral("piece")}});
+    fails(QStringLiteral("fit_view"), QJsonObject{{QStringLiteral("target"), QStringLiteral("piece")},
+                                                  {QStringLiteral("piece_id"), 1}});
+
+    const QJsonObject drawing = tool(QStringLiteral("screenshot"));
+    QVERIFY(!drawing.value(QStringLiteral("isError")).toBool());
+    bool has_image = false;
+    const QJsonArray content = drawing.value(QStringLiteral("content")).toArray();
+    for (const QJsonValue &part : content)
+    {
+        has_image = has_image || part.toObject().value(QStringLiteral("type")).toString() == QStringLiteral("image");
+    }
+    QVERIFY(has_image);
+    ok(QStringLiteral("screenshot"), QJsonObject{{QStringLiteral("area"), QStringLiteral("window")},
+                                                 {QStringLiteral("max_size"), 300}});
+    fails(QStringLiteral("screenshot"), QJsonObject{{QStringLiteral("area"), QStringLiteral("moon")}});
+
+    // The piece view needs a piece; the pattern of the test has one.
+    ok(QStringLiteral("show_mode"), QJsonObject{{QStringLiteral("mode"), QStringLiteral("piece")}});
+    ok(QStringLiteral("fit_view"));
+    fails(QStringLiteral("fit_view"), QJsonObject{{QStringLiteral("target"), QStringLiteral("block")}});
+    ok(QStringLiteral("screenshot"));
+    ok(QStringLiteral("show_mode"), QJsonObject{{QStringLiteral("mode"), QStringLiteral("draft")}});
+    fails(QStringLiteral("show_mode"), QJsonObject{{QStringLiteral("mode"), QStringLiteral("layout")}});
+}
+

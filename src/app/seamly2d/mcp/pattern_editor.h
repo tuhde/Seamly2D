@@ -102,6 +102,15 @@ public:
     /// Tool `delete_draft_block`: deletes a draft block with all its objects as one undo step.
     static McpToolResult deleteDraftBlock(const QJsonObject &arguments);
 
+    /// Tool `fit_view`: zooms the canvas to the drawing, the active draft block or one piece.
+    static McpToolResult fitView(const QJsonObject &arguments);
+
+    /// Tool `show_mode`: switches the window between the draft and the piece view.
+    static McpToolResult showMode(const QJsonObject &arguments);
+
+    /// Tool `screenshot`: returns a PNG image of the current view.
+    static McpToolResult screenshot(const QJsonObject &arguments);
+
     /// Tool `save_pattern`: saves the pattern to its file or to a new path, after the user allowed it.
     static McpToolResult savePattern(const QJsonObject &arguments);
 
