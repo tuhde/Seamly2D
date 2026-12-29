@@ -54,3 +54,9 @@ downwards). Invalid input (unknown id, bad formula, name already used) is refuse
   with a small pattern and calls every tool over HTTP.
 - Test hooks (environment variables): `SEAMLY_MCP=1` starts the server regardless of the setting, `SEAMLY_MCP_PORT`
   and `SEAMLY_MCP_TOKEN` fix port and token.
+
+## Claude extras (feature/ai-integration only)
+
+`McpPanel` ("MCP Config and Log"), the optional `ClaudeShellPanel` (needs QTermWidget) and `ClaudeExtras`, which adds
+them to the main window, are Claude-specific and not part of the core. The user guide, the Claude Desktop bundle and
+the design notes are in <https://github.com/tuhde/Seamly2D-AI>.
