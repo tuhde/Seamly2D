@@ -1,7 +1,7 @@
 /***************************************************************************
  **  @file   mcp_integration.cpp
  **
- **  @brief  Owns the MCP server of a Seamly2D window and registers its tools.
+ **  @brief  Connects the MCP server library to the Seamly2D main window.
  **  @copyright
  **  This source code is part of the Seamly2D project, a pattern making
  **  program to create and model patterns of clothing.
@@ -23,97 +23,100 @@
  **
  **************************************************************************/
 
+
 #include "mcp_integration.h"
 
+#include <QAction>
 #include <QCoreApplication>
-#include <QJsonDocument>
 #include <QDateTime>
 #include <QEvent>
 #include <QFileInfo>
+#include <QJsonDocument>
 #include <QJsonObject>
+#include <QMainWindow>
+#include <QMenu>
+#include <QSettings>
 
-#include "../mainwindow.h"
-#include "pattern_editor.h"
-#include "../../libs/vmcp/mcprouter.h"
-#include "../../libs/vmcp/mcpserver.h"
+#include "../../../libs/vmcp/mcprouter.h"
+#include "../../../libs/vmcp/mcpserver.h"
+#include "../../../libs/vmisc/vcommonsettings.h"
 #include "../core/application_2d.h"
-#include "../../libs/vmisc/vsettings.h"
+#include "mcp_dialog.h"
+#include "pattern_editor.h"
 
 namespace
 {
-const char *const kInstructions =
-    "Seamly2D is a pattern-making application. This server controls the pattern that is open in the running "
-    "Seamly2D window. Every change appears on the canvas at once and can be undone with Undo.\n"
-    "Work like this: first read the current state (get_pattern_info, list_objects). If the pattern has no draft block "
-    "yet, create one with add_draft_block (it also sets the unit). To draft from someone's measurements, create a "
-    "measurement file (create_measurements, names from list_standard_measurements) and attach it "
-    "(attach_measurements), then use the measurement names in formulas. Then change the pattern (add_point, add_line, add_curve, add_arc) and "
-    "check the result with list_objects. Points refer to earlier points by their id. A drawing becomes a pattern "
-    "piece (what gets laid out and exported) with add_piece, which takes the outline's point ids in order; add the details a cutter needs with set_grainline, set_notch and update_piece (quantity, fold, label texts). Call "
-    "fit_view after drawing, use screenshot to look at the result yourself, and show_mode to switch between the draft and piece view, so that the user sees the "
-    "result. Save the work with save_pattern and write printable/cuttable files with export_layout; Seamly2D asks the user to confirm writing to a file or folder.\n"
+const char *const group_name = "mcp";
+const int tick_interval_ms = 2000;
+const char *const instructions =
+    "Seamly2D is a pattern-making application. This server controls the pattern that is open in a running "
+    "Seamly2D window. Every change appears on the canvas at once and can be undone.\n"
+    "Work like this: read the current state first (get_pattern_info, list_objects, list_variables). The pattern needs "
+    "a draft block (add_draft_block). Then draw with add_point and add_line; points refer to earlier points by their "
+    "id. Check the result with list_objects. undo and redo work like Ctrl+Z and Ctrl+Y.\n"
     "Several Seamly2D windows can be open, each with its own pattern. list_patterns shows them; every tool accepts an "
     "optional `pattern` (id, file name or title) to choose the window. Without it the window the user used last is "
     "taken, so name the pattern when more than one is open.";
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The application's settings object, used with an own group so that the shared settings classes stay untouched.
+QSettings *settings()
+{
+    return qApp->Settings();
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-McpIntegration::McpIntegration(MainWindow *window)
+bool isForcedByEnvironment()
+{
+    return qEnvironmentVariableIntValue("SEAMLY_MCP") == 1;
+}
+} // namespace
+
+//---------------------------------------------------------------------------------------------------------------------
+McpIntegration::McpIntegration(QMainWindow *window)
     : QObject(window)
     , m_window(window)
     , m_server(new McpServer(&m_registry, this))
-    , m_hubServer(new McpServer(&m_hubRegistry, this))
+    , m_hub_server(new McpServer(&m_hub_registry, this))
 {
-    for (McpServer *server : {m_server, m_hubServer})
+    for (McpServer *server : {m_server, m_hub_server})
     {
         server->setServerInfo(QStringLiteral("seamly2d"), QStringLiteral("Seamly2D"),
                               QCoreApplication::applicationVersion());
-        server->setInstructions(QString::fromUtf8(kInstructions));
+        server->setInstructions(QString::fromUtf8(instructions));
     }
-    registerTools();
-
+    PatternEditor::registerTools(m_registry);
     m_router.reset(new McpRouter(&m_registry, &m_instances, [this]() { return token(); }));
-    m_router->setLogger([this](const QString &tool, const McpInstance &target, bool isError, bool local)
+    m_router->setLogger([this](const QString &tool, const McpInstance &target, bool is_error, bool is_local)
     {
-        const QString result = isError ? tr("error") : tr("ok");
-        if (local)
-        {
-            log(QStringLiteral("%1: %2").arg(tool, result));
-        }
-        else
-        {
-            const QString name = target.patternFile.isEmpty() ? target.title : QFileInfo(target.patternFile).fileName();
-            log(tr("%1 -> window %2 (%3): %4").arg(tool).arg(target.pid).arg(name, result));
-        }
+        const QString result = is_error ? tr("error") : tr("ok");
+        emit activity(is_local ? QStringLiteral("%1: %2").arg(tool, result)
+                               : tr("%1 -> window %2: %3").arg(tool).arg(target.pid).arg(result));
     });
-    m_router->populate(&m_hubRegistry);
+    m_router->populate(&m_hub_registry);
 
     connect(m_server, &McpServer::listeningChanged, this, [this](bool) { emit stateChanged(); });
-    connect(m_hubServer, &McpServer::listeningChanged, this, [this](bool) { emit stateChanged(); });
-    connect(m_hubServer, &McpServer::clientInitialized, this, [this](const QString &name, const QString &)
+    connect(m_hub_server, &McpServer::listeningChanged, this, [this](bool) { emit stateChanged(); });
+    connect(m_hub_server, &McpServer::clientInitialized, this, [this](const QString &name, const QString &)
     {
-        m_clientName = name;
-        log(tr("Client connected: %1").arg(name));
+        m_client_name = name;
+        emit activity(tr("Client connected: %1").arg(name));
         emit stateChanged();
     });
-    connect(m_hubServer, &McpServer::requestReceived, this, [this](const QString &)
-    {
-        m_lastRequest = QDateTime::currentDateTime();
-        if (!m_wasActive)
-        {
-            m_wasActive = true;
-            emit stateChanged();
-        }
-    });
-    // Calls that another window (the hub) routed to this one.
-    connect(m_server, &McpServer::toolCalled, this, [this](const QString &tool, bool isError)
-    {
-        log(QStringLiteral("%1: %2").arg(tool, isError ? tr("error") : tr("ok")));
-    });
-
-    m_timer.setInterval(2000);
+    connect(m_hub_server, &McpServer::requestReceived, this,
+            [this](const QString &) { m_last_request = QDateTime::currentDateTime(); });
+    // Calls that the hub of another window routed to this window.
+    connect(m_server, &McpServer::toolCalled, this, [this](const QString &tool, bool is_error)
+            { emit activity(QStringLiteral("%1: %2").arg(tool, is_error ? tr("error") : tr("ok"))); });
+    m_timer.setInterval(tick_interval_ms);
     connect(&m_timer, &QTimer::timeout, this, &McpIntegration::tick);
     window->installEventFilter(this);
+
+    addMenuEntry();
+    if (isEnabled() || isForcedByEnvironment())
+    {
+        start();
+    }
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -127,8 +130,8 @@ bool McpIntegration::eventFilter(QObject *watched, QEvent *event)
 {
     if (watched == m_window && event->type() == QEvent::WindowActivate)
     {
-        m_lastActivated = QDateTime::currentMSecsSinceEpoch();
-        if (m_running)
+        m_last_activated = QDateTime::currentMSecsSinceEpoch();
+        if (m_is_running)
         {
             publishWindow();
         }
@@ -137,152 +140,103 @@ bool McpIntegration::eventFilter(QObject *watched, QEvent *event)
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-void McpIntegration::log(const QString &message)
-{
-    emit logMessage(message);
-}
-
-//---------------------------------------------------------------------------------------------------------------------
-void McpIntegration::startFromSettings()
-{
-    // SEAMLY_MCP* are test hooks (integration tests / CI); users use the "MCP Config and Log" panel.
-    const bool forced = qEnvironmentVariableIsSet("SEAMLY_MCP");
-    if (!forced && !qApp->Seamly2DSettings()->GetMcpEnabled())
-    {
-        return;
-    }
-    quint16 port = qApp->Seamly2DSettings()->GetMcpPort();
-    if (qEnvironmentVariableIsSet("SEAMLY_MCP_PORT"))
-    {
-        port = static_cast<quint16>(qEnvironmentVariableIntValue("SEAMLY_MCP_PORT"));
-    }
-    start(port);
-}
-
-//---------------------------------------------------------------------------------------------------------------------
 void McpIntegration::ensureToken()
 {
     QString token;
-    if (qEnvironmentVariableIsSet("SEAMLY_MCP_TOKEN"))
+    m_is_token_forced = qEnvironmentVariableIsSet("SEAMLY_MCP_TOKEN");
+    if (m_is_token_forced)
     {
-        m_tokenFromEnvironment = true;   // test hook: neither saved nor replaced
-        token = qEnvironmentVariable("SEAMLY_MCP_TOKEN");
+        token = qEnvironmentVariable("SEAMLY_MCP_TOKEN");   // test hook: neither saved nor replaced
     }
     else
     {
-        VSettings *settings = qApp->Seamly2DSettings();
-        settings->sync();
-        token = settings->GetMcpToken();
+        settings()->sync();
+        token = settings()->value(QStringLiteral("%1/token").arg(group_name)).toString();
         if (token.isEmpty())
         {
             token = m_server->regenerateToken();
-            settings->SetMcpToken(token);   // kept, so that the client configuration stays valid
+            settings()->setValue(QStringLiteral("%1/token").arg(group_name), token);   // keeps clients configured
         }
     }
     m_server->setToken(token);
-    m_hubServer->setToken(token);
+    m_hub_server->setToken(token);
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+/// Another window may have created a new token; every window has to use the saved one, or the hub cannot route.
 void McpIntegration::adoptSavedToken()
 {
-    if (m_tokenFromEnvironment)
+    if (!m_is_token_forced)
     {
-        return;
-    }
-    VSettings *settings = qApp->Seamly2DSettings();
-    settings->sync();   // another window may have created a new token
-    const QString saved = settings->GetMcpToken();
-    if (!saved.isEmpty() && saved != token())
-    {
-        m_server->setToken(saved);
-        m_hubServer->setToken(saved);
-        log(tr("The token was changed in another window."));
-        emit stateChanged();
+        settings()->sync();
+        const QString saved = settings()->value(QStringLiteral("%1/token").arg(group_name)).toString();
+        if (!saved.isEmpty() && saved != token())
+        {
+            m_server->setToken(saved);
+            m_hub_server->setToken(saved);
+            emit stateChanged();
+        }
     }
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-bool McpIntegration::start(quint16 port)
+bool McpIntegration::start()
 {
-    m_publicPort = port;
+    m_public_port = savedPort();
+    bool is_port_given = false;
+    const quint16 forced_port = qEnvironmentVariable("SEAMLY_MCP_PORT").toUShort(&is_port_given);
+    m_public_port = is_port_given ? forced_port : m_public_port;
     ensureToken();
-    if (!m_server->isListening() && !m_server->start(0))
+    const bool is_started = m_server->isListening() || m_server->start(0);
+    m_last_error = is_started ? QString() : m_server->errorString();
+    if (is_started)
     {
-        log(tr("Could not start: %1").arg(m_server->errorString()));
-        return false;
+        m_is_running = true;
+        m_last_activated = m_last_activated == 0 ? QDateTime::currentMSecsSinceEpoch() : m_last_activated;
+        publishWindow();
+        tryBecomeHub();
+        m_timer.start();
     }
-    m_running = true;
-    if (m_lastActivated == 0)
-    {
-        m_lastActivated = QDateTime::currentMSecsSinceEpoch();
-    }
-    publishWindow();
-    tryBecomeHub();
-    m_timer.start();
     emit stateChanged();
-    return true;
+    return is_started;
 }
 
 //---------------------------------------------------------------------------------------------------------------------
 void McpIntegration::tryBecomeHub()
 {
-    if (!m_running || m_hubServer->isListening())
+    if (m_is_running && !m_hub_server->isListening())
     {
-        return;
-    }
-    if (m_hubServer->start(m_publicPort))
-    {
-        m_loggedPortBusy = false;
-        log(tr("Listening on 127.0.0.1:%1. This window answers Claude and passes calls on to the other windows.")
-                .arg(m_hubServer->port()));
-        publishWindow();
-    }
-    else if (!m_loggedPortBusy)
-    {
-        m_loggedPortBusy = true;
-        log(tr("Port %1 is in use. Another Seamly2D window answers Claude; this window is reached through it. "
-               "If no other window is open, another program uses the port.").arg(m_publicPort));
-        emit stateChanged();
+        if (m_hub_server->start(m_public_port))
+        {
+            publishWindow();
+        }
     }
 }
 
 //---------------------------------------------------------------------------------------------------------------------
 void McpIntegration::publishWindow()
 {
-    const QJsonObject info = m_window->mcpPatternInfo();
+    const McpToolResult info = m_registry.call(QStringLiteral("get_pattern_info"), QJsonObject());
+    const QJsonObject details = info.structured.toObject();
     McpInstance self;
     self.port = m_server->port();
-    self.patternFile = info.value(QStringLiteral("file")).toString();
-    self.modified = info.value(QStringLiteral("modified")).toBool();
+    self.pattern_file = details.value(QStringLiteral("file")).toString();
+    self.modified = details.value(QStringLiteral("modified")).toBool();
     self.title = m_window->windowTitle().remove(QStringLiteral("[*]")).trimmed();
-    self.lastActivated = m_lastActivated;
+    self.last_activated = m_last_activated;
     m_instances.publish(self);
 }
 
 //---------------------------------------------------------------------------------------------------------------------
 void McpIntegration::tick()
 {
-    // "Connected" ends when the client stays quiet: the status must not stay on after the last Claude was closed.
-    const bool active = clientActive();
-    if (m_wasActive && !active)
-    {
-        m_wasActive = false;
-        log(tr("No request from %1 for %2 seconds. It is probably closed.").arg(m_clientName).arg(ActiveSeconds));
-        emit stateChanged();
-    }
-    else if (!active && m_lastRequest.isValid())
-    {
-        emit stateChanged();   // "last request ... ago" counts up
-    }
     adoptSavedToken();
     publishWindow();
     tryBecomeHub();
-
     const QList<McpInstance> now = m_instances.instances();
-    if (now != m_knownWindows)
+    if (now != m_known_windows)
     {
-        m_knownWindows = now;
+        m_known_windows = now;
         emit stateChanged();
     }
 }
@@ -291,67 +245,73 @@ void McpIntegration::tick()
 void McpIntegration::stop()
 {
     m_timer.stop();
-    m_running = false;
-    m_hubServer->stop();
+    m_is_running = false;
+    m_hub_server->stop();
     m_server->stop();
     m_instances.remove();
-    m_knownWindows.clear();
-    m_clientName.clear();
-    m_loggedPortBusy = false;
-    log(tr("Stopped."));
+    m_known_windows.clear();
     emit stateChanged();
 }
 
 //---------------------------------------------------------------------------------------------------------------------
 bool McpIntegration::isRunning() const
 {
-    return m_running && m_server->isListening();
+    return m_is_running && m_server->isListening();
 }
 
 //---------------------------------------------------------------------------------------------------------------------
 bool McpIntegration::isHub() const
 {
-    return m_hubServer->isListening();
+    return m_hub_server->isListening();
 }
 
 //---------------------------------------------------------------------------------------------------------------------
 quint16 McpIntegration::port() const
 {
-    return m_hubServer->isListening() ? m_hubServer->port() : m_publicPort;
+    return m_hub_server->isListening() ? m_hub_server->port() : m_public_port;
 }
 
 //---------------------------------------------------------------------------------------------------------------------
 QString McpIntegration::token() const
 {
-    return m_hubServer->token();
-}
-
-//---------------------------------------------------------------------------------------------------------------------
-QString McpIntegration::regenerateToken()
-{
-    m_clientName.clear();
-    const QString token = m_server->regenerateToken();
-    m_hubServer->setToken(token);
-    if (!m_tokenFromEnvironment)
-    {
-        qApp->Seamly2DSettings()->SetMcpToken(token);
-        qApp->Seamly2DSettings()->sync();
-    }
-    log(tr("New token created. Update the configuration of your Claude client."));
-    emit stateChanged();
-    return token;
+    return m_hub_server->token();
 }
 
 //---------------------------------------------------------------------------------------------------------------------
 QString McpIntegration::lastError() const
 {
-    return m_hubServer->isListening() ? m_server->errorString() : m_hubServer->errorString();
+    return m_last_error;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QString McpIntegration::statusText() const
+{
+    QString text = m_last_error.isEmpty() ? tr("off") : m_last_error;
+    if (isRunning() && isHub())
+    {
+        text = tr("listening on port %1").arg(port());
+    }
+    else if (isRunning() && windows().size() > 1)
+    {
+        text = tr("reached through another window on port %1").arg(port());
+    }
+    else if (isRunning())
+    {
+        text = tr("port %1 is used by another program").arg(port());
+    }
+    return text;
 }
 
 //---------------------------------------------------------------------------------------------------------------------
 QString McpIntegration::clientName() const
 {
-    return m_clientName;
+    return m_client_name;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QDateTime McpIntegration::lastRequest() const
+{
+    return m_last_request;
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -361,131 +321,70 @@ QList<McpInstance> McpIntegration::windows() const
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-qint64 McpIntegration::windowId() const
+bool McpIntegration::isEnabled() const
 {
-    return m_instances.pid();
+    return settings()->value(QStringLiteral("%1/enabled").arg(group_name), false).toBool();
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-QString McpIntegration::mcpJsonSnippet() const
+void McpIntegration::setEnabled(bool enabled)
+{
+    settings()->setValue(QStringLiteral("%1/enabled").arg(group_name), enabled);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+quint16 McpIntegration::savedPort() const
+{
+    return static_cast<quint16>(settings()->value(QStringLiteral("%1/port").arg(group_name), default_port).toUInt());
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void McpIntegration::setSavedPort(quint16 port)
+{
+    settings()->setValue(QStringLiteral("%1/port").arg(group_name), port);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QString McpIntegration::regenerateToken()
+{
+    const QString token = m_server->regenerateToken();
+    m_hub_server->setToken(token);
+    if (!m_is_token_forced)
+    {
+        settings()->setValue(QStringLiteral("%1/token").arg(group_name), token);
+        settings()->sync();
+    }
+    emit stateChanged();
+    return token;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QString McpIntegration::clientConfig() const
 {
     const QJsonObject server{{QStringLiteral("type"), QStringLiteral("http")},
-                             {QStringLiteral("url"), QStringLiteral("http://127.0.0.1:%1%2").arg(port()).arg(McpServer::Endpoint)},
+                             {QStringLiteral("url"), QStringLiteral("http://127.0.0.1:%1%2").arg(port())
+                                                         .arg(McpServer::Endpoint)},
                              {QStringLiteral("headers"),
-                              QJsonObject{{QStringLiteral("Authorization"), QStringLiteral("Bearer ") + token()}}}};
-    const QJsonObject root{{QStringLiteral("mcpServers"), QJsonObject{{QStringLiteral("seamly2d"), server}}}};
-    return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Indented));
+                              QJsonObject{{QStringLiteral("Authorization"),
+                                           QStringLiteral("Bearer %1").arg(token())}}}};
+    const QJsonObject config{{QStringLiteral("mcpServers"), QJsonObject{{QStringLiteral("seamly2d"), server}}}};
+    return QString::fromUtf8(QJsonDocument(config).toJson(QJsonDocument::Indented));
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-QString McpIntegration::claudeCodeCommand() const
+void McpIntegration::addMenuEntry()
 {
-    return QStringLiteral("claude mcp add --transport http seamly2d http://127.0.0.1:%1%2 "
-                          "--header \"Authorization: Bearer %3\"")
-        .arg(port()).arg(McpServer::Endpoint, token());
-}
-
-//---------------------------------------------------------------------------------------------------------------------
-QString McpIntegration::statusText() const
-{
-    if (!isRunning())
+    QMenu *view_menu = m_window->findChild<QMenu *>(QStringLiteral("view_Menu"));
+    if (view_menu != nullptr)
     {
-        return QString();
+        QAction *action = view_menu->addAction(tr("MCP server..."));
+        connect(action, &QAction::triggered, this, &McpIntegration::showDialog);
     }
-    if (!isHub())
-    {
-        return tr("Claude: via another window (port %1)").arg(port());
-    }
-    if (clientActive())
-    {
-        return tr("Claude connected (%1)").arg(m_clientName);
-    }
-    return tr("Claude: listening on port %1").arg(port());
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-bool McpIntegration::clientActive() const
+void McpIntegration::showDialog()
 {
-    return m_hubServer->isListening() && m_lastRequest.isValid() && m_lastRequest.secsTo(QDateTime::currentDateTime()) < ActiveSeconds;
-}
-
-//---------------------------------------------------------------------------------------------------------------------
-QString McpIntegration::clientText() const
-{
-    if (!m_lastRequest.isValid())
-    {
-        return tr("no client yet");
-    }
-    const QString name = m_clientName.isEmpty() ? tr("a client") : m_clientName;
-    if (clientActive())
-    {
-        return tr("connected: %1").arg(name);
-    }
-    const qint64 seconds = m_lastRequest.secsTo(QDateTime::currentDateTime());
-    const QString ago = seconds < 120 ? tr("%1 s").arg(seconds)
-                      : seconds < 7200 ? tr("%1 min").arg(seconds / 60)
-                                       : tr("%1 h").arg(seconds / 3600);
-    return tr("idle, last request from %1 %2 ago").arg(name, ago);
-}
-
-//---------------------------------------------------------------------------------------------------------------------
-void McpIntegration::registerTools()
-{
-    McpTool info;
-    info.name = QStringLiteral("get_pattern_info");
-    info.description =
-        QStringLiteral("Returns the state of the pattern open in Seamly2D: unit, file path, whether it has unsaved "
-                       "changes, the draft blocks (and which one is active), the measurement file and how many "
-                       "geometric objects exist. Call this first to learn what you are working on.");
-    info.inputSchema = QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
-                                   {QStringLiteral("properties"), QJsonObject()}};
-    info.readOnly = true;
-    info.handler = [this](const QJsonObject &arguments) { return getPatternInfo(arguments); };
-    m_registry.registerTool(info);
-    m_registry.registerTool(PatternEditor::addDraftBlockTool());
-    m_registry.registerTool(PatternEditor::renameDraftBlockTool());
-    m_registry.registerTool(PatternEditor::deleteDraftBlockTool());
-    m_registry.registerTool(PatternEditor::listObjectsTool());
-    m_registry.registerTool(PatternEditor::addPointTool());
-    m_registry.registerTool(PatternEditor::addLineTool());
-    m_registry.registerTool(PatternEditor::addCurveTool());
-    m_registry.registerTool(PatternEditor::addArcTool());
-    m_registry.registerTool(PatternEditor::addAnchorPointTool());
-    m_registry.registerTool(PatternEditor::addInternalPathTool());
-    m_registry.registerTool(PatternEditor::setLabelTool());
-    m_registry.registerTool(PatternEditor::setSizeTool());
-    m_registry.registerTool(PatternEditor::setCornerTool());
-    m_registry.registerTool(PatternEditor::addEllipticalArcTool());
-    m_registry.registerTool(PatternEditor::listVariablesTool());
-    m_registry.registerTool(PatternEditor::listStandardMeasurementsTool());
-    m_registry.registerTool(PatternEditor::createMeasurementsTool());
-    m_registry.registerTool(PatternEditor::attachMeasurementsTool());
-    m_registry.registerTool(PatternEditor::setMeasurementTool());
-    m_registry.registerTool(PatternEditor::undoTool());
-    m_registry.registerTool(PatternEditor::redoTool());
-    m_registry.registerTool(PatternEditor::setVariableTool());
-    m_registry.registerTool(PatternEditor::deleteVariableTool());
-    m_registry.registerTool(PatternEditor::updateObjectTool());
-    m_registry.registerTool(PatternEditor::deleteObjectTool());
-    m_registry.registerTool(PatternEditor::addPieceTool());
-    m_registry.registerTool(PatternEditor::listPiecesTool());
-    m_registry.registerTool(PatternEditor::updatePieceTool());
-    m_registry.registerTool(PatternEditor::setGrainlineTool());
-    m_registry.registerTool(PatternEditor::setNotchTool());
-    m_registry.registerTool(PatternEditor::deletePieceTool());
-    m_registry.registerTool(PatternEditor::showModeTool());
-    m_registry.registerTool(PatternEditor::exportLayoutTool());
-    m_registry.registerTool(PatternEditor::savePatternTool());
-    m_registry.registerTool(PatternEditor::openPatternTool());
-    m_registry.registerTool(PatternEditor::screenshotTool());
-    m_registry.registerTool(PatternEditor::fitViewTool());
-}
-
-//---------------------------------------------------------------------------------------------------------------------
-McpToolResult McpIntegration::getPatternInfo(const QJsonObject &arguments)
-{
-    Q_UNUSED(arguments)
-    QJsonObject info = m_window->mcpPatternInfo();
-    info.insert(QStringLiteral("windowId"), static_cast<double>(m_instances.pid()));   // for the `pattern` argument
-    return McpToolResult::ok(QStringLiteral("Pattern info:"), info);
+    McpDialog dialog(this, m_window);
+    dialog.exec();
 }

@@ -36,16 +36,14 @@
 class McpToolRegistry;
 class QTcpSocket;
 
-/**
- * @brief The McpServer class is a Model Context Protocol server using the "Streamable HTTP" transport
- * (single endpoint, POST with a JSON-RPC message, JSON response).
- *
- * The server lives in, and calls tool handlers from, the thread that created it (the GUI thread), so handlers
- * may touch documents, scenes and the undo stack without extra locking.
- *
- * Security: binds to 127.0.0.1 only, requires `Authorization: Bearer <token>`, and rejects requests whose Host or
- * Origin header is not a loopback name (protection against DNS rebinding from web pages).
- */
+ /// @brief The McpServer class is a Model Context Protocol server using the "Streamable HTTP" transport
+ /// (single endpoint, POST with a JSON-RPC message, JSON response).
+ ///
+ /// The server lives in, and calls tool handlers from, the thread that created it (the GUI thread), so handlers
+ /// may touch documents, scenes and the undo stack without extra locking.
+ ///
+ /// Security: binds to 127.0.0.1 only, requires `Authorization: Bearer <token>`, and rejects requests whose Host or
+ /// Origin header is not a loopback name (protection against DNS rebinding from web pages).
 class McpServer : public QObject
 {
     Q_OBJECT
@@ -75,7 +73,7 @@ public:
     /// Text sent to the client in the `initialize` result (working model, conventions).
     void setInstructions(const QString &instructions);
     /// How long a connection may stay idle before it is closed (default ConnectionTimeoutMs; for tests).
-    void setConnectionTimeout(int milliseconds) { m_connectionTimeoutMs = milliseconds; }
+    void setConnectionTimeout(int milliseconds) { m_connection_timeout_ms = milliseconds; }
 
     /// Handles one JSON-RPC message (request, notification or response). Returns the reply, or a null
     /// value when no reply is due (notifications and responses). Public so protocol tests need no sockets.
@@ -89,7 +87,7 @@ signals:
     /// HTTP has no connection to watch, and clients do not say goodbye.
     void requestReceived(const QString &method);
     /// A tool is about to run / has run (for status display and logging).
-    void toolCalled(const QString &toolName, bool isError);
+    void toolCalled(const QString &toolName, bool is_error);
 
 private slots:
     void onNewConnection();
@@ -102,21 +100,22 @@ private:
     };
 
     void readFromSocket(QTcpSocket *socket);
-    void processRequest(QTcpSocket *socket, const QByteArray &requestLine, const QHash<QByteArray, QByteArray> &headers,
+    void processRequest(QTcpSocket *socket, const QByteArray &request_line,
+                        const QHash<QByteArray, QByteArray> &headers,
                         const QByteArray &body);
     void sendResponse(QTcpSocket *socket, int status, const QByteArray &body = QByteArray(),
-                      const QList<QPair<QByteArray, QByteArray>> &extraHeaders = {});
+                      const QList<QPair<QByteArray, QByteArray>> &extra_headers = {});
     bool authorized(const QHash<QByteArray, QByteArray> &headers) const;
-    static bool loopbackHost(const QByteArray &hostHeader);
+    static bool loopbackHost(const QByteArray &host_header);
     static bool loopbackOrigin(const QByteArray &origin);
 
     QJsonObject handleInitialize(const QJsonObject &params);
-    QJsonObject handleToolsCall(const QJsonObject &params, QJsonObject *protocolError);
+    QJsonObject handleToolsCall(const QJsonObject &params, QJsonObject *protocol_error);
 
     McpToolRegistry *m_registry;
     QTcpServer       m_server;
     QHash<QTcpSocket *, Connection> m_connections;
-    int              m_connectionTimeoutMs = ConnectionTimeoutMs;
+    int              m_connection_timeout_ms = ConnectionTimeoutMs;
     QString          m_token;
     QString          m_name         = QStringLiteral("mcp-server");
     QString          m_title;

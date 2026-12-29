@@ -1,5 +1,7 @@
 /***************************************************************************
- **  @brief  Tests for the MCP server (Claude connection).
+ **  @file   tst_mcpapp.h
+ **
+ **  @brief  Tests of the MCP tools against the running application.
  **  @copyright
  **  This source code is part of the Seamly2D project, a pattern making
  **  program to create and model patterns of clothing.
@@ -20,18 +22,20 @@
  **  along with Seamly2D.  If not, see <http://www.gnu.org/licenses/>.
  **
  **************************************************************************/
+
+
 #ifndef TST_MCPAPP_H
 #define TST_MCPAPP_H
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
 #include <QProcess>
-#include <QString>
 #include <QTemporaryDir>
 #include <memory>
 
-/// Starts the real program (needs a display, e.g. xvfb-run) and drives the pattern tools through JSON-RPC over HTTP,
-/// like Claude does. Skipped when the program binary has not been built or there is no display.
+/// Starts the real program (needs a display; CI runs it under xvfb-run) with a small pattern and drives the tools
+/// through JSON-RPC over HTTP. Skipped when the program is not built or there is no display.
 class TST_McpApp : public QObject
 {
     Q_OBJECT
@@ -42,56 +46,47 @@ private slots:
     void initTestCase();
     void cleanupTestCase();
 
-    void toolsAreListed();
-    void drawingWithoutADraftBlockExplainsWhatToDo();
-    void aDraftBlockSetsTheUnitAndBasePoint();
-    void pointsAreComputedLikeTheDialogsDoIt();
-    void invalidInputLeavesThePatternUnchanged();
-    void variablesDriveTheDrawing();
-    void objectsCanBeChangedAndDeleted();
-    void curvesAndArcsReportTheirLength();
-    void moreConstructionPointsAreComputed();
-    void pathCurvesRunSmoothlyThroughPoints();
-    void circleArcAndCurveIntersectionsAreComputed();
-    void piecesReportAreaAndPerimeter();
-    void pieceDetailsAreCuttingInstructions();
-    void undoAndRedoStepBackThroughChanges();
-    void savingAndReopeningGivesTheSamePattern();
-    void exportWritesFiles();
-    void screenshotReturnsAPng();
-    void measurementValuesCanBeChanged();
-    void measurementFileCanBeCreatedAndAttached();
-    void multisizeTableFollowsSizeAndHeight();
-    void severalWindowsShareOnePort();   ///< last: it stops the first window
+    void patternInfoDescribesThePattern();
+    void listObjectsShowsTheBasePoint();
+    void listVariablesAnswers();
+    void addEndLinePoint();
+    void addAlongLinePoint();
+    void addPointRejectsBadInput();
+    void addLineDrawsOnce();
+    void addCurvesOfEveryType();
+    void addArcs();
+    void curveToolsRejectBadInput();
+    void undoAndRedoStepThroughTheStack();
+    void deleteObjectRemovesUnusedObjects();
+    void updateObjectChangesAndValidates();
+    void variablesAreCreatedChangedAndDeleted();
+    void piecesAreCreatedChangedAndDeleted();
+    void pieceDetailsGrainlineAnchorAndInternalPath();
+    void notchesCornersAndLabels();
+    void draftBlocksAreAddedRenamedAndDeleted();
+    void savePatternWritesTheFile();
+    void viewToolsZoomSwitchAndTakePictures();
+    void exportLayoutWritesFiles();
+    void openPatternOnlyOpensIntoAnEmptyWindow();
+    void measurementsAreCreatedAttachedAndChanged();
+    void addPointsOfEveryType();
+    void updateObjectChangesEveryPointType();
+    /// Starts a second window; keep it the last test, the new window becomes the one used last.
+    void aSecondWindowIsReachedThroughTheFirst();
 
 private:
-    bool        startApp();
-    /// Starts a second window (own settings) that shares the port, token and instance directory of the first.
-    bool        startPeer();
-    void        stopPeer();
-    void        stopApp();
-    QJsonObject tool(const QString &name, const QJsonObject &arguments = QJsonObject());
-    /// Calls a tool that must succeed and returns its structured result.
-    QJsonObject ok(const QString &name, const QJsonObject &arguments = QJsonObject());
-    /// Calls a tool that must fail and returns its message.
-    QString     fails(const QString &name, const QJsonObject &arguments = QJsonObject());
-    QJsonArray  objects(const QJsonObject &filter = QJsonObject());
-    QJsonObject point(const QString &name);     ///< the entry with that name from list_objects
     QString     appBinary() const;
+    bool        startApp();
+    QJsonObject tool(const QString &name, const QJsonObject &arguments = QJsonObject(), int timeout_ms = 120000);
+    QJsonObject ok(const QString &name, const QJsonObject &arguments = QJsonObject());
+    QString     fails(const QString &name, const QJsonObject &arguments = QJsonObject());
+    QJsonObject point(const QString &name);
 
-    QTemporaryDir               m_dataDir;      ///< SEAMLY_DATA_DIR: settings and logs of the test instance
-    QTemporaryDir               m_workDir;      ///< files written by the tests
-    QTemporaryDir               m_peerDataDir;  ///< settings and logs of the second window
-    std::unique_ptr<QProcess>   m_peer;
-    std::unique_ptr<QProcess>   m_app;
-    quint16                     m_port = 0;
-    QString                     m_token = QStringLiteral("integration-test-token");
-    bool                        m_available = false;
-    double                      m_baseX = 0;    ///< base point of the draft block (the drawing is relative to it)
-    double                      m_baseY = 0;
-    int                         m_straightCurve = 0;   ///< spline C-D with handles along the chord
-    int                         m_saggingCurve = 0;    ///< spline A-B that sags into the rectangle
-    int                         m_arc = 0;             ///< quarter circle around A, radius 15
+    QTemporaryDir                m_data_dir;
+    QTemporaryDir                m_work_dir;
+    std::unique_ptr<QProcess>    m_app;
+    quint16                      m_port = 0;
+    QString                      m_token = QStringLiteral("test-token-0123456789abcdef0123456789abcdef");
 };
 
 #endif // TST_MCPAPP_H

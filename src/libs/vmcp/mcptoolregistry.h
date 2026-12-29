@@ -33,18 +33,16 @@
 #include <QVector>
 #include <functional>
 
-/**
- * @brief The McpToolResult struct is what a tool handler returns.
- *
- * A failed call (invalid formula, unknown reference, ...) is reported to the client as a tool result with
- * isError set, not as a protocol error, so that the model can read the message and correct its call.
- */
+ /// @brief The McpToolResult struct is what a tool handler returns.
+ ///
+ /// A failed call (invalid formula, unknown reference, ...) is reported to the client as a tool result with
+ /// is_error set, not as a protocol error, so that the model can read the message and correct its call.
 struct McpToolResult
 {
-    bool    isError = false;
+    bool    is_error = false;
     QString text;               ///< Human/model readable message.
     QJsonValue structured;      ///< Optional machine readable payload; serialised into the text when set.
-    QByteArray imagePng;        ///< Optional PNG image, returned to the client as an MCP image content block.
+    QByteArray image_png;        ///< Optional PNG image, returned to the client as an MCP image content block.
 
     static McpToolResult ok(const QString &text, const QJsonValue &structured = QJsonValue());
     static McpToolResult error(const QString &text);
@@ -57,15 +55,13 @@ struct McpTool
 {
     QString        name;
     QString        description;
-    QJsonObject    inputSchema;   ///< JSON Schema (type "object").
-    bool           readOnly = false;
+    QJsonObject    input_schema;   ///< JSON Schema (type "object").
+    bool           read_only = false;
     bool           destructive = false;   ///< deletes content or overwrites/replaces a file or the open pattern
     McpToolHandler handler;
 };
 
-/**
- * @brief The McpToolRegistry class holds the tool definitions and dispatches calls.
- */
+ /// @brief The McpToolRegistry class holds the tool definitions and dispatches calls.
 class McpToolRegistry
 {
 public:

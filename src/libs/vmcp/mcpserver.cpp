@@ -133,7 +133,7 @@ bool McpServer::start(quint16 port)
 //---------------------------------------------------------------------------------------------------------------------
 void McpServer::stop()
 {
-    const bool wasListening = m_server.isListening();
+    const bool was_listening = m_server.isListening();
     m_server.close();
     const auto sockets = m_connections.keys();
     for (QTcpSocket *socket : sockets)
@@ -142,7 +142,7 @@ void McpServer::stop()
         socket->deleteLater();
     }
     m_connections.clear();
-    if (wasListening)
+    if (was_listening)
     {
         emit listeningChanged(false);
     }
@@ -221,7 +221,7 @@ void McpServer::onNewConnection()
 
         // A client that connects and then stalls must not keep the socket (and its buffer) forever. A request that was
         // received completely is not stalled: its tool may wait for the user to answer a confirmation dialog.
-        QTimer::singleShot(m_connectionTimeoutMs, socket, [this, socket]()
+        QTimer::singleShot(m_connection_timeout_ms, socket, [this, socket]()
         {
             const auto it = m_connections.constFind(socket);
             if (it != m_connections.constEnd() && !it->processing)
@@ -242,8 +242,8 @@ void McpServer::readFromSocket(QTcpSocket *socket)
     }
     it->buffer.append(socket->readAll());
 
-    const int headerEnd = it->buffer.indexOf("\r\n\r\n");
-    if (headerEnd < 0)
+    const int header_end = it->buffer.indexOf("\r\n\r\n");
+    if (header_end < 0)
     {
         if (it->buffer.size() > MaxHeaderBytes)
         {
@@ -251,14 +251,14 @@ void McpServer::readFromSocket(QTcpSocket *socket)
         }
         return;
     }
-    if (headerEnd > MaxHeaderBytes)
+    if (header_end > MaxHeaderBytes)
     {
         sendResponse(socket, 431);
         return;
     }
 
-    const QList<QByteArray> lines = it->buffer.left(headerEnd).split('\n');
-    const QByteArray requestLine = lines.value(0).trimmed();
+    const QList<QByteArray> lines = it->buffer.left(header_end).split('\n');
+    const QByteArray request_line = lines.value(0).trimmed();
     QHash<QByteArray, QByteArray> headers;
     for (int i = 1; i < lines.size(); ++i)
     {
@@ -270,29 +270,29 @@ void McpServer::readFromSocket(QTcpSocket *socket)
         }
     }
 
-    bool lengthOk = true;
-    const QByteArray lengthHeader = headers.value("content-length");
-    const qint64 contentLength = lengthHeader.isEmpty() ? 0 : lengthHeader.toLongLong(&lengthOk);
-    if (!lengthOk || contentLength < 0 || headers.contains("transfer-encoding"))
+    bool length_ok = true;
+    const QByteArray length_header = headers.value("content-length");
+    const qint64 content_length = length_header.isEmpty() ? 0 : length_header.toLongLong(&length_ok);
+    if (!length_ok || content_length < 0 || headers.contains("transfer-encoding"))
     {
         sendResponse(socket, 400);   // chunked bodies are not supported
         return;
     }
-    if (contentLength > MaxBodyBytes)
+    if (content_length > MaxBodyBytes)
     {
         sendResponse(socket, 413);
         return;
     }
 
-    const qint64 bodyStart = headerEnd + 4;
-    if (it->buffer.size() < bodyStart + contentLength)
+    const qint64 body_start = header_end + 4;
+    if (it->buffer.size() < body_start + content_length)
     {
         return;   // wait for the rest of the body
     }
-    const QByteArray body = it->buffer.mid(static_cast<int>(bodyStart), static_cast<int>(contentLength));
+    const QByteArray body = it->buffer.mid(static_cast<int>(body_start), static_cast<int>(content_length));
     it->buffer.clear();
     it->processing = true;
-    processRequest(socket, requestLine, headers, body);
+    processRequest(socket, request_line, headers, body);
     const auto after = m_connections.find(socket);   // the connection may be gone by now
     if (after != m_connections.end())
     {
@@ -301,10 +301,10 @@ void McpServer::readFromSocket(QTcpSocket *socket)
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-bool McpServer::loopbackHost(const QByteArray &hostHeader)
+bool McpServer::loopbackHost(const QByteArray &host_header)
 {
     // "127.0.0.1", "127.0.0.1:1234", "localhost", "localhost:1234", "[::1]:1234"
-    QByteArray host = hostHeader.trimmed().toLower();
+    QByteArray host = host_header.trimmed().toLower();
     if (host.startsWith('['))
     {
         const int close = host.indexOf(']');
@@ -349,14 +349,14 @@ bool McpServer::authorized(const QHash<QByteArray, QByteArray> &headers) const
 
 //---------------------------------------------------------------------------------------------------------------------
 void McpServer::sendResponse(QTcpSocket *socket, int status, const QByteArray &body,
-                             const QList<QPair<QByteArray, QByteArray>> &extraHeaders)
+                             const QList<QPair<QByteArray, QByteArray>> &extra_headers)
 {
     QByteArray out = "HTTP/1.1 " + QByteArray::number(status) + ' ' + reasonPhrase(status) + "\r\n";
     if (!body.isEmpty())
     {
         out += "Content-Type: application/json\r\n";
     }
-    for (const auto &header : extraHeaders)
+    for (const auto &header : extra_headers)
     {
         out += header.first + ": " + header.second + "\r\n";
     }
@@ -369,10 +369,10 @@ void McpServer::sendResponse(QTcpSocket *socket, int status, const QByteArray &b
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-void McpServer::processRequest(QTcpSocket *socket, const QByteArray &requestLine,
+void McpServer::processRequest(QTcpSocket *socket, const QByteArray &request_line,
                                const QHash<QByteArray, QByteArray> &headers, const QByteArray &body)
 {
-    const QList<QByteArray> parts = requestLine.split(' ');
+    const QList<QByteArray> parts = request_line.split(' ');
     if (parts.size() < 2)
     {
         sendResponse(socket, 400);
@@ -410,9 +410,9 @@ void McpServer::processRequest(QTcpSocket *socket, const QByteArray &requestLine
         return;
     }
 
-    QJsonParseError parseError;
-    const QJsonDocument document = QJsonDocument::fromJson(body, &parseError);
-    if (parseError.error != QJsonParseError::NoError || (!document.isObject() && !document.isArray()))
+    QJsonParseError parse_error;
+    const QJsonDocument document = QJsonDocument::fromJson(body, &parse_error);
+    if (parse_error.error != QJsonParseError::NoError || (!document.isObject() && !document.isArray()))
     {
         sendResponse(socket, 400,
                      QJsonDocument(errorReply(QJsonValue::Null, ParseError, QStringLiteral("Parse error"))).toJson(
@@ -463,13 +463,13 @@ void McpServer::processRequest(QTcpSocket *socket, const QByteArray &requestLine
 //---------------------------------------------------------------------------------------------------------------------
 QJsonValue McpServer::handleMessage(const QJsonObject &message)
 {
-    const bool hasId = message.contains(QStringLiteral("id"));
+    const bool has_id = message.contains(QStringLiteral("id"));
     const QJsonValue id = message.value(QStringLiteral("id"));
     const QString method = message.value(QStringLiteral("method")).toString();
 
     if (message.value(QStringLiteral("jsonrpc")).toString() != QLatin1String("2.0"))
     {
-        return hasId ? QJsonValue(errorReply(id, InvalidRequest, QStringLiteral("jsonrpc must be \"2.0\"")))
+        return has_id ? QJsonValue(errorReply(id, InvalidRequest, QStringLiteral("jsonrpc must be \"2.0\"")))
                      : QJsonValue();
     }
 
@@ -481,7 +481,7 @@ QJsonValue McpServer::handleMessage(const QJsonObject &message)
                    : QJsonValue(errorReply(id, InvalidRequest, QStringLiteral("Missing method")));
     }
 
-    if (!hasId)
+    if (!has_id)
     {
         return QJsonValue();   // notification (e.g. notifications/initialized): nothing to answer
     }
@@ -504,12 +504,12 @@ QJsonValue McpServer::handleMessage(const QJsonObject &message)
     }
     if (method == QLatin1String("tools/call"))
     {
-        QJsonObject protocolError;
-        const QJsonObject result = handleToolsCall(params, &protocolError);
-        if (!protocolError.isEmpty())
+        QJsonObject protocol_error;
+        const QJsonObject result = handleToolsCall(params, &protocol_error);
+        if (!protocol_error.isEmpty())
         {
-            return errorReply(id, protocolError.value(QStringLiteral("code")).toInt(),
-                              protocolError.value(QStringLiteral("message")).toString());
+            return errorReply(id, protocol_error.value(QStringLiteral("code")).toInt(),
+                              protocol_error.value(QStringLiteral("message")).toString());
         }
         return resultReply(id, result);
     }
@@ -522,9 +522,9 @@ QJsonObject McpServer::handleInitialize(const QJsonObject &params)
     const QString requested = params.value(QStringLiteral("protocolVersion")).toString();
     const QString version = supportedProtocolVersions().contains(requested) ? requested : LatestProtocolVersion;
 
-    const QJsonObject clientInfo = params.value(QStringLiteral("clientInfo")).toObject();
-    emit clientInitialized(clientInfo.value(QStringLiteral("name")).toString(),
-                           clientInfo.value(QStringLiteral("version")).toString());
+    const QJsonObject client_info = params.value(QStringLiteral("client_info")).toObject();
+    emit clientInitialized(client_info.value(QStringLiteral("name")).toString(),
+                           client_info.value(QStringLiteral("version")).toString());
 
     QJsonObject serverInfo{{QStringLiteral("name"), m_name}, {QStringLiteral("version"), m_version}};
     if (!m_title.isEmpty())
@@ -543,12 +543,12 @@ QJsonObject McpServer::handleInitialize(const QJsonObject &params)
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-QJsonObject McpServer::handleToolsCall(const QJsonObject &params, QJsonObject *protocolError)
+QJsonObject McpServer::handleToolsCall(const QJsonObject &params, QJsonObject *protocol_error)
 {
     const QString name = params.value(QStringLiteral("name")).toString();
     if (name.isEmpty() || !m_registry->contains(name))
     {
-        *protocolError = QJsonObject{{QStringLiteral("code"), InvalidParams},
+        *protocol_error = QJsonObject{{QStringLiteral("code"), InvalidParams},
                                      {QStringLiteral("message"),
                                       name.isEmpty() ? QStringLiteral("Missing tool name")
                                                      : QStringLiteral("Unknown tool: %1").arg(name)}};
@@ -557,7 +557,7 @@ QJsonObject McpServer::handleToolsCall(const QJsonObject &params, QJsonObject *p
     const QJsonValue args = params.value(QStringLiteral("arguments"));
     if (!args.isUndefined() && !args.isNull() && !args.isObject())
     {
-        *protocolError = QJsonObject{{QStringLiteral("code"), InvalidParams},
+        *protocol_error = QJsonObject{{QStringLiteral("code"), InvalidParams},
                                      {QStringLiteral("message"), QStringLiteral("arguments must be an object")}};
         return QJsonObject();
     }
@@ -565,7 +565,7 @@ QJsonObject McpServer::handleToolsCall(const QJsonObject &params, QJsonObject *p
     // A handler that spins an event loop (e.g. a modal dialog) could let a second request in; refuse it.
     if (m_handling)
     {
-        *protocolError = QJsonObject{{QStringLiteral("code"), ServerBusy},
+        *protocol_error = QJsonObject{{QStringLiteral("code"), ServerBusy},
                                      {QStringLiteral("message"),
                                       QStringLiteral("Seamly2D is busy with another request or an open dialog.")}};
         return QJsonObject();
@@ -573,7 +573,7 @@ QJsonObject McpServer::handleToolsCall(const QJsonObject &params, QJsonObject *p
     m_handling = true;
     const McpToolResult result = m_registry->call(name, args.toObject());
     m_handling = false;
-    emit toolCalled(name, result.isError);
+    emit toolCalled(name, result.is_error);
 
     QString text = result.text;
     if (!result.structured.isNull() && !result.structured.isUndefined())
@@ -585,14 +585,14 @@ QJsonObject McpServer::handleToolsCall(const QJsonObject &params, QJsonObject *p
     }
     QJsonArray content{QJsonObject{{QStringLiteral("type"), QStringLiteral("text")},
                                    {QStringLiteral("text"), text}}};
-    if (!result.imagePng.isEmpty())
+    if (!result.image_png.isEmpty())
     {
         content.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("image")},
-                                   {QStringLiteral("data"), QString::fromLatin1(result.imagePng.toBase64())},
+                                   {QStringLiteral("data"), QString::fromLatin1(result.image_png.toBase64())},
                                    {QStringLiteral("mimeType"), QStringLiteral("image/png")}});
     }
     QJsonObject out{{QStringLiteral("content"), content},
-                    {QStringLiteral("isError"), result.isError}};
+                    {QStringLiteral("isError"), result.is_error}};
     if (result.structured.isObject())
     {
         out.insert(QStringLiteral("structuredContent"), result.structured.toObject());

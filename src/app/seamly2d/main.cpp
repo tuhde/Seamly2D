@@ -56,6 +56,10 @@
 //---------------------------------------------------------------------------------------------------------------------
 
 #include "mainwindow.h"
+#ifdef WITH_MCP
+#include "mcp/claude_extras.h"
+#include "mcp/mcp_integration.h"
+#endif // WITH_MCP
 #include "core/application_2d.h"
 #include "dialogs/welcome_dialog.h"
 #include "../vpatterndb/vpiecenode.h"
@@ -189,6 +193,11 @@ int main(int argc, char *argv[])
 #endif // !defined(Q_OS_MAC)
     // Set the main window for the application
     app.setMainWindow(&window);
+#ifdef WITH_MCP
+    // Optional MCP server (CONFIG+=with_mcp); it only uses the application's public interface.
+    McpIntegration mcp(&window);
+    ClaudeExtras claude_extras(&window, &mcp);   // Claude panels and status text
+#endif // WITH_MCP
 
     int msec = 0;
     // Show the main window before loading the pattern if in GUI mode

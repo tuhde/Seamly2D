@@ -13,7 +13,11 @@ SUBDIRS = \
     vwidgets \
     vtools \
     vformat \
-    vmcp \
     fervor \
     vtest \
     tools
+
+# Optional MCP (Model Context Protocol) server library, built only with: qmake CONFIG+=with_mcp
+with_mcp {
+    SUBDIRS += vmcp
+}

@@ -1,5 +1,5 @@
 /***************************************************************************
- **  @brief  Tests for the MCP server (Claude connection).
+ **  @brief  Tests for the MCP server (MCP).
  **  @copyright
  **  This source code is part of the Seamly2D project, a pattern making
  **  program to create and model patterns of clothing.
@@ -89,8 +89,8 @@ private:
         }
         const QList<QByteArray> status = m_data.left(lineEnd).split(' ');
         reply.status = status.value(1).toInt();
-        const int bodyStart = m_data.indexOf("\r\n\r\n");
-        reply.body = bodyStart < 0 ? QByteArray() : m_data.mid(bodyStart + 4);
+        const int body_start = m_data.indexOf("\r\n\r\n");
+        reply.body = body_start < 0 ? QByteArray() : m_data.mid(body_start + 4);
         return reply;
     }
 

@@ -47,8 +47,6 @@
 #include <qtermwidget.h>
 
 #include "mcp_integration.h"
-#include "../core/application_2d.h"
-#include "../../libs/vmisc/vsettings.h"
 
 //---------------------------------------------------------------------------------------------------------------------
 ClaudeShellPanel::ClaudeShellPanel(McpIntegration *mcp, QWidget *parent)
@@ -251,7 +249,7 @@ void ClaudeShellPanel::startSession()
     }
 
     // The shell talks to this window through the MCP server; make sure it is running.
-    if (!m_mcp->isRunning() && !m_mcp->start(qApp->Seamly2DSettings()->GetMcpPort()))
+    if (!m_mcp->isRunning() && !m_mcp->start())
     {
         showMessage(tr("The Claude connection could not be started: %1").arg(m_mcp->lastError()));
         m_restart->setVisible(true);
@@ -267,7 +265,7 @@ void ClaudeShellPanel::startSession()
         return;
     }
     m_config->setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    m_config->write(m_mcp->mcpJsonSnippet().toUtf8());
+    m_config->write(m_mcp->clientConfig().toUtf8());
     m_config->flush();
 
     const QString hint = tr("You are running inside the Claude shell panel of Seamly2D. The 'seamly2d' MCP server "

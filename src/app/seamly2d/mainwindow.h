@@ -60,7 +60,6 @@
 #include "core/command_line.h"
 #include "../vmisc/vlockguard.h"
 
-#include <QJsonObject>
 #include <QMap>
 #include <QPointer>
 #include <QSharedPointer>
@@ -70,7 +69,6 @@ namespace Ui
     class MainWindow;
 }
 
-class McpIntegration;
 class VToolOptionsPropertyBrowser;
 class MeasurementDoc;
 class QFileSystemWatcher;
@@ -105,64 +103,14 @@ class PenToolBar;
 class MainWindow : public MainWindowsNoGUI
 {
     Q_OBJECT
+#ifdef WITH_MCP
+    friend class PatternEditor;   ///< The MCP tools drive the main window like the user does through its menus.
+#endif // WITH_MCP
 public:
     explicit MainWindow(QWidget *parent = nullptr);
     virtual ~MainWindow() override;
 
     bool LoadPattern(const QString &fileName, const QString &customMeasureFile = QString());
-
-    /// State of the open pattern for the MCP tool `get_pattern_info` (GUI thread only).
-    QJsonObject mcpPatternInfo() const;
-
-    /// Creates a draft block (with its base point) for the MCP tool `add_draft_block`, without any dialog. For the first
-    /// block of a pattern `unit` ("mm", "cm" or "inch") sets the pattern unit. Returns an empty object and sets `error`
-    /// on failure. GUI thread only.
-    QJsonObject mcpAddDraftBlock(const QString &name, const QString &unit, QString &error);
-
-    /// Renames a draft block for the MCP tool `rename_draft_block`, like Draft > Rename but without a dialog. The
-    /// active block stays active. Returns an empty object and sets `error` on failure. GUI thread only.
-    QJsonObject mcpRenameDraftBlock(const QString &name, const QString &newName, QString &error);
-
-    /// Deletes a draft block with all its objects for the MCP tool `delete_draft_block`, without the confirmation
-    /// dialog. Refused for the last block and for blocks whose objects a piece still uses. GUI thread only.
-    QJsonObject mcpDeleteDraftBlock(const QString &name, QString &error);
-
-    /// Saves the pattern for the MCP tool `save_pattern`. Without `path` the current file is used. The first time Claude
-    /// writes to a file in a session the user is asked to confirm. Never shows other dialogs. GUI thread only.
-    QJsonObject mcpSavePattern(const QString &path, QString &error);
-    /// Opens a pattern file into this window for the MCP tool `open_pattern`; only possible while the window is empty
-    /// (Seamly2D would otherwise open a new window that has no Claude connection). The user is asked to confirm.
-    QJsonObject mcpOpenPattern(const QString &path, const QString &measurementsPath, QString &error);
-
-    /// Exports the pattern pieces for the MCP tool `export_layout`: arranged on pages ("layout") or one by one ("pieces"),
-    /// as svg, pdf, png, ... The user is asked to confirm the destination folder. Never shows other dialogs. GUI thread only.
-    QJsonObject mcpExportLayout(const QJsonObject &options, QString &error);
-    /// Zooms the view for the MCP tool `fit_view`: "all" (Zoom fit), "block" (Zoom selected in the draft view: the
-    /// active draft block) or "piece" (the piece with `pieceId` in the piece view). Returns false and sets `error`.
-    bool mcpZoom(const QString &target, quint32 pieceId, QString &error);
-    /// Changes the value of a measurement in the measurement file of the pattern for the MCP tool `set_measurement`.
-    /// `value` is in the pattern unit. The user is asked to confirm (the file is shared by all patterns that use it);
-    /// the change is one undo step that writes the old value back. Individual measurement files only.
-    QJsonObject mcpSetMeasurement(const QString &name, double value, QString &error);
-    /// Creates an individual measurement file for the MCP tool `create_measurements`: `values` maps measurement names to
-    /// numbers in `unit`. The user is asked to confirm. Never overwrites an existing file.
-    QJsonObject mcpCreateMeasurements(const QString &path, const QString &unit, const QJsonObject &values,
-                                      const QString &givenName, const QString &familyName, QString &error);
-    /// Links an individual measurement file to the open pattern for the MCP tool `attach_measurements`, like
-    /// Measurements > Load Individual. The user is asked to confirm.
-    QJsonObject mcpAttachMeasurements(const QString &path, QString &error);
-    /// Size and height of a multisize pattern (and the values the table offers), for `set_size`.
-    QJsonObject mcpGradation() const;
-    QJsonObject mcpSetGradation(const QString &size, const QString &height, QString &error);
-    /// Undo / redo for the MCP tools; returns the text of the step that was undone / redone (empty if none).
-    QString mcpUndo(bool undo);
-
-    /// The scene that shows the pattern pieces (needed to create pieces without the Piece tool dialog).
-    VMainGraphicsScene *mcpPieceScene() const { return pieceScene; }
-    /// Enables the piece-related tools after a piece was added, like closing the Piece tool dialog does.
-    void mcpPiecesChanged();
-    /// Switches the view to "draft" or "piece" mode. Returns false and sets `error` if that is not possible.
-    bool mcpShowMode(const QString &mode, QString &error);
 
 public slots:
     void processCommandLine();
@@ -352,8 +300,6 @@ private:
     QPointer<MouseCoordinates>        mouseCoordinates;/// @brief pointer to mouse coordinates label.
     QPointer<QToolButton>             infoToolButton;
     QLabel                           *m_statusMessage; /// @brief helpLabel help show tooltip.
-    McpIntegration                   *m_mcp;           /// @brief Model Context Protocol server (Claude connection).
-    QLabel                           *m_mcpStatus;     /// @brief status bar text of the Claude connection.
     bool                              isInitialized;   /// @brief isInitialized true after first show window.
     bool                              m_changes;        /// @brief m_changes true if measurement file was changed.
     bool                              patternReadOnly;
@@ -512,7 +458,6 @@ private:
     void               checkRequiredMeasurements(const MeasurementDoc *m);
 
     void               reopenFilesAfterCrash(QStringList &args);
-    void               initializeMcp();
     void               DoExport(const VCommandLinePtr& expParams);
 
     bool               setSize(const QString &text);

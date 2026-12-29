@@ -1,7 +1,7 @@
 /***************************************************************************
  **  @file   mcprouter.h
  **
- **  @brief  Routes MCP tool calls to one of several Seamly2D windows.
+ **  @brief  Routes MCP tool calls to the Seamly2D window the client means.
  **  @copyright
  **  This source code is part of the Seamly2D project, a pattern making
  **  program to create and model patterns of clothing.
@@ -33,30 +33,28 @@
 #include "mcpinstances.h"
 #include "mcptoolregistry.h"
 
-/**
- * @brief The McpRouter class lets the window that owns the public MCP port (the hub) serve every open window.
- *
- * It wraps each tool of the window's own registry: the wrapper takes the optional `pattern` argument, picks the
- * target window and runs the tool there, locally or over the target's private MCP port. Without `pattern` the
- * window that was activated last is used. It also adds the `list_patterns` tool.
- */
+/// @brief The McpRouter class lets the window that owns the public MCP port (the hub) serve every open window.
+///
+/// It wraps each tool of the window's own registry: the wrapper takes the optional `pattern` argument, picks the
+/// target window and runs the tool there, locally or over the target's private MCP port. Without `pattern` the
+/// window that was activated last is used. It also adds the `list_patterns` tool.
 class McpRouter
 {
 public:
     /// Called after each routed call: tool, target window, whether it failed, whether it ran in this window.
-    using Logger = std::function<void(const QString &tool, const McpInstance &target, bool isError, bool local)>;
+    using Logger = std::function<void(const QString &tool, const McpInstance &target, bool is_error, bool is_local)>;
 
     McpRouter(const McpToolRegistry *local, const McpInstanceRegistry *instances, std::function<QString()> token);
 
     void setLogger(const Logger &logger) { m_logger = logger; }
-    void setRemoteTimeout(int milliseconds) { m_remoteTimeoutMs = milliseconds; }
+    void setRemoteTimeout(int milliseconds) { m_remote_timeout_ms = milliseconds; }
 
     /// Registers the wrapped tools and `list_patterns` in `routed`.
     void populate(McpToolRegistry *routed) const;
 
     struct Target
     {
-        bool        ok = false;
+        bool        is_ok = false;
         McpInstance instance;
         QString     error;
     };
@@ -65,9 +63,9 @@ public:
 
     /// Sends `tools/call` to another window's MCP server and converts the answer back to a result.
     static McpToolResult callRemote(quint16 port, const QString &token, const QString &tool,
-                                    const QJsonObject &arguments, int timeoutMs);
+                                    const QJsonObject &arguments, int timeout_ms);
 
-    static QJsonObject describe(const McpInstance &instance, bool self, bool newest);
+    static QJsonObject describe(const McpInstance &instance, bool is_self, bool is_newest);
 
 private:
     McpToolResult route(const QString &tool, QJsonObject arguments) const;
@@ -77,7 +75,7 @@ private:
     const McpInstanceRegistry   *m_instances;
     std::function<QString()>     m_token;
     Logger                       m_logger;
-    int                          m_remoteTimeoutMs = 10 * 60 * 1000;   // a tool may wait for the user's dialog
+    int                          m_remote_timeout_ms = 10 * 60 * 1000;   // a tool may wait for the user's dialog
 };
 
 #endif // MCPROUTER_H

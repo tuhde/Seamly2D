@@ -42,9 +42,11 @@
 #include <QTime>
 #include <QVBoxLayout>
 
+#include <QCoreApplication>
+#include <QTimer>
+
+#include "claude_extras.h"
 #include "mcp_integration.h"
-#include "../core/application_2d.h"
-#include "../../libs/vmisc/vsettings.h"
 
 //---------------------------------------------------------------------------------------------------------------------
 McpPanel::McpPanel(McpIntegration *mcp, QWidget *parent)
@@ -66,9 +68,9 @@ McpPanel::McpPanel(McpIntegration *mcp, QWidget *parent)
     intro->setWordWrap(true);
 
     m_port->setRange(0, 65535);
-    m_port->setValue(qApp->Seamly2DSettings()->GetMcpPort());
+    m_port->setValue(m_mcp->savedPort());
     m_port->setToolTip(tr("Port that Claude connects to. 0 picks a free port each time."));
-    m_enabled->setChecked(m_mcp->isRunning() || qApp->Seamly2DSettings()->GetMcpEnabled());
+    m_enabled->setChecked(m_mcp->isRunning() || m_mcp->isEnabled());
 
     m_status->setWordWrap(true);
     m_windows->setWordWrap(true);
@@ -135,13 +137,16 @@ McpPanel::McpPanel(McpIntegration *mcp, QWidget *parent)
     connect(copyToken, &QPushButton::clicked, this, [this]() { QApplication::clipboard()->setText(m_mcp->token()); });
     connect(newToken, &QPushButton::clicked, this, [this]() { m_mcp->regenerateToken(); });
     connect(copyConfig, &QPushButton::clicked, this,
-            [this]() { QApplication::clipboard()->setText(m_mcp->mcpJsonSnippet()); });
+            [this]() { QApplication::clipboard()->setText(m_mcp->clientConfig()); });
     connect(copyCommand, &QPushButton::clicked, this,
-            [this]() { QApplication::clipboard()->setText(m_mcp->claudeCodeCommand()); });
+            [this]() { QApplication::clipboard()->setText(ClaudeExtras::claudeCodeCommand(m_mcp)); });
     connect(clear, &QPushButton::clicked, m_log, &QPlainTextEdit::clear);
     connect(m_mcp, &McpIntegration::stateChanged, this, &McpPanel::refresh);
-    connect(m_mcp, &McpIntegration::logMessage, this, &McpPanel::appendLog);
+    connect(m_mcp, &McpIntegration::activity, this, &McpPanel::appendLog);
 
+    auto *timer = new QTimer(this);   // "connected" turns into "idle" without any event
+    connect(timer, &QTimer::timeout, this, &McpPanel::refresh);
+    timer->start(2000);
     refresh();
 }
 
@@ -154,12 +159,13 @@ void McpPanel::appendLog(const QString &message)
 //---------------------------------------------------------------------------------------------------------------------
 void McpPanel::enabledToggled(bool on)
 {
-    qApp->Seamly2DSettings()->SetMcpEnabled(on);
+    m_mcp->setEnabled(on);
     if (on)
     {
         if (!m_mcp->isRunning())
         {
-            m_mcp->start(static_cast<quint16>(m_port->value()));
+            m_mcp->setSavedPort(static_cast<quint16>(m_port->value()));
+            m_mcp->start();
         }
     }
     else
@@ -173,15 +179,15 @@ void McpPanel::enabledToggled(bool on)
 void McpPanel::applyPort()
 {
     const quint16 port = static_cast<quint16>(m_port->value());
-    if (port == qApp->Seamly2DSettings()->GetMcpPort())
+    if (port == m_mcp->savedPort())
     {
         return;
     }
-    qApp->Seamly2DSettings()->SetMcpPort(port);
+    m_mcp->setSavedPort(port);
     if (m_mcp->isRunning())
     {
         m_mcp->stop();
-        m_mcp->start(port);   // other windows follow the new port when they are restarted
+        m_mcp->start();   // other windows follow the new port when they are restarted
         appendLog(tr("Port changed to %1. Other open windows keep the old port until they are restarted.").arg(port));
     }
 }
@@ -200,21 +206,22 @@ void McpPanel::refresh()
 {
     {
         const QSignalBlocker blocker(m_enabled);
-        m_enabled->setChecked(m_mcp->isRunning() || qApp->Seamly2DSettings()->GetMcpEnabled());
+        m_enabled->setChecked(m_mcp->isRunning() || m_mcp->isEnabled());
     }
 
     if (m_mcp->isRunning())
     {
         if (m_mcp->isHub())
         {
-            m_status->setText(tr("Listening on 127.0.0.1:%1, %2").arg(m_mcp->port()).arg(m_mcp->clientText()));
+            m_status->setText(tr("Listening on 127.0.0.1:%1, %2").arg(m_mcp->port())
+                                  .arg(ClaudeExtras::clientText(m_mcp)));
         }
         else
         {
             m_status->setText(tr("Port %1 is served by another Seamly2D window; this window is reached through it.")
                                   .arg(m_mcp->port()));
         }
-        setConfigText(m_mcp->mcpJsonSnippet());
+        setConfigText(m_mcp->clientConfig());
     }
     else
     {
@@ -233,10 +240,10 @@ void McpPanel::refresh()
     const QList<McpInstance> windows = m_mcp->windows();
     for (const McpInstance &window : windows)
     {
-        const QString name = window.patternFile.isEmpty() ? (window.title.isEmpty() ? tr("(no pattern)") : window.title)
-                                                          : QFileInfo(window.patternFile).fileName();
+        const QString name = window.pattern_file.isEmpty() ? (window.title.isEmpty() ? tr("(no pattern)") : window.title)
+                                                          : QFileInfo(window.pattern_file).fileName();
         lines << tr("%1%2 (id %3)%4").arg(name, window.modified ? QStringLiteral("*") : QString())
-                     .arg(window.pid).arg(window.pid == m_mcp->windowId() ? tr(" - this window") : QString());
+                     .arg(window.pid).arg(window.pid == QCoreApplication::applicationPid() ? tr(" - this window") : QString());
     }
     m_windows->setText(lines.isEmpty() ? tr("none") : lines.join(QLatin1Char('\n')));
 }

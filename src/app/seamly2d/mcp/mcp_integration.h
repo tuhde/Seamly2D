@@ -1,7 +1,7 @@
 /***************************************************************************
  **  @file   mcp_integration.h
  **
- **  @brief  Owns the MCP server of a Seamly2D window and registers its tools.
+ **  @brief  Connects the MCP server library to the Seamly2D main window.
  **  @copyright
  **  This source code is part of the Seamly2D project, a pattern making
  **  program to create and model patterns of clothing.
@@ -23,6 +23,7 @@
  **
  **************************************************************************/
 
+
 #ifndef MCP_INTEGRATION_H
 #define MCP_INTEGRATION_H
 
@@ -33,101 +34,107 @@
 #include <QTimer>
 #include <memory>
 
-#include "../../libs/vmcp/mcpinstances.h"
-#include "../../libs/vmcp/mcptoolregistry.h"
+#include "../../../libs/vmcp/mcpinstances.h"
+#include "../../../libs/vmcp/mcptoolregistry.h"
 
 class McpRouter;
 class McpServer;
-class MainWindow;
+class QMainWindow;
 
-/**
- * @brief The McpIntegration class connects the protocol library (vmcp) to one Seamly2D main window.
- *
- * It owns the servers and the tool registry, registers the tools and reports the connection state and a log to the UI.
- * The feature is opt-in: nothing listens unless the user enables it (or a test hook forces it).
- *
- * Every Seamly2D window is its own process, but Claude is configured with one URL and one token only. So each window
- * runs a private server (random port, reached only by the other windows) and tries to also own the public port. The
- * window that gets it is the hub: it answers the clients and routes every tool call to the window the client means
- * (see McpRouter). When the hub window closes, another window takes the public port over.
- */
+/// Owns the MCP servers and the tools and adds the "MCP server" entry to the View menu.
+///
+/// The feature is opt-in: nothing listens unless the user switches it on in the dialog (or a test hook forces it).
+/// The class only uses the application's public interface; the main window knows nothing about it.
+///
+/// Every Seamly2D window is its own process, but a client is configured with one URL and one token only. So each
+/// window runs a private server (random port, reached only by the other windows) and tries to also own the public
+/// port. The window that gets it is the hub: it answers the clients and routes every tool call to the window the
+/// client means (see McpRouter). When the hub window closes, another window takes the public port over.
 class McpIntegration : public QObject
 {
     Q_OBJECT
 public:
-    /// A client counts as connected for this long after its last request.
-    static constexpr int ActiveSeconds = 90;
+    /// Port used when the user has not chosen another one.
+    static const quint16 default_port = 47800;
 
-    explicit McpIntegration(MainWindow *window);
+    /// Creates the integration for the main window; starts the server if it is enabled in the settings.
+    explicit McpIntegration(QMainWindow *window);
     ~McpIntegration() override;
 
-    /// Starts the server from the saved settings when enabled there (or forced by the SEAMLY_MCP* test variables).
-    void startFromSettings();
+    /// Starts this window's server and tries to become the hub on the saved port. Returns false (see `lastError`)
+    /// when the window's own server cannot start.
+    bool    start();
 
-    /// Starts this window's server and tries to become the hub on `port` (0 = any free port).
-    bool    start(quint16 port);
+    /// Stops listening.
     void    stop();
+
     bool    isRunning() const;
     /// True when this window owns the public port and answers the clients.
     bool    isHub() const;
-    /// The public port the clients connect to (the configured one until a window owns it).
+    /// The public port the clients connect to (the saved one until a window owns it).
     quint16 port() const;
     QString token() const;
-    /// Replaces the saved token. All clients have to be configured again.
-    QString regenerateToken();
     QString lastError() const;
-    QString clientName() const;     ///< name reported by the last client that completed `initialize`
-
-    /// All open Seamly2D windows (this one included).
-    QList<McpInstance> windows() const;
-    qint64 windowId() const;
-
-    /// Ready-to-paste configuration for Claude Code / Claude Desktop (`.mcp.json` content).
-    QString mcpJsonSnippet() const;
-    /// `claude mcp add ...` command line for Claude Code.
-    QString claudeCodeCommand() const;
-    /// Short text for the status bar.
+    /// Short text for the dialog: where the clients connect, or why they cannot.
     QString statusText() const;
-    /// Whether a client sent a request lately. HTTP has no connection to watch, so this is how "connected" is told.
-    bool    clientActive() const;
-    /// Text for the panel: active client, or when the last one was seen.
-    QString clientText() const;
+
+    /// Name the last client reported when it connected; empty until one did.
+    QString clientName() const;
+    /// When a client last sent a request to the public port (invalid until one did). HTTP has no connection to
+    /// watch, so this is how a user interface can tell whether a client is still there.
+    QDateTime lastRequest() const;
+
+    /// All open Seamly2D windows that run the server (this one included).
+    QList<McpInstance> windows() const;
+
+    /// Saved settings. The port applies at the next start.
+    bool    isEnabled() const;
+    void    setEnabled(bool enabled);
+    quint16 savedPort() const;
+    void    setSavedPort(quint16 port);
+
+    /// Replaces the saved token. Clients have to be configured again.
+    QString regenerateToken();
+
+    /// Ready-to-paste client configuration (`.mcp.json` content).
+    QString clientConfig() const;
 
 signals:
+    /// The servers started or stopped, or the open windows changed.
     void stateChanged();
-    /// A line for the log in the MCP panel (without time stamp).
-    void logMessage(const QString &message);
+    /// A line for a log (client connected, tool called), without time stamp.
+    void activity(const QString &message);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
+private slots:
+    void showDialog();
+    void tick();
+
 private:
-    void registerTools();
-    McpToolResult getPatternInfo(const QJsonObject &arguments);
+    void addMenuEntry();
     void ensureToken();
     void adoptSavedToken();
     void tryBecomeHub();
     void publishWindow();
-    void tick();
-    void log(const QString &message);
 
-    MainWindow      *m_window;
-    McpToolRegistry  m_registry;          ///< the tools of this window
-    McpServer       *m_server;            ///< private port: reached by the hub only
-    McpToolRegistry  m_hubRegistry;       ///< m_registry's tools plus `pattern` routing
-    McpServer       *m_hubServer;         ///< public port: the clients
-    McpInstanceRegistry m_instances;
+    QMainWindow         *m_window;
+    McpToolRegistry      m_registry;       ///< the tools of this window
+    McpServer           *m_server;         ///< private port: reached by the hub only
+    McpToolRegistry      m_hub_registry;   ///< the tools of m_registry plus `pattern` routing
+    McpServer           *m_hub_server;     ///< public port: the clients
+    McpInstanceRegistry  m_instances;
     std::unique_ptr<McpRouter> m_router;
-    QTimer           m_timer;
-    QString          m_clientName;
-    QDateTime        m_lastRequest;      ///< last authenticated request on the public port
-    bool             m_wasActive = false;
-    quint16          m_publicPort = 0;
-    qint64           m_lastActivated = 0;
-    bool             m_running = false;
-    bool             m_tokenFromEnvironment = false;
-    bool             m_loggedPortBusy = false;
-    QList<McpInstance> m_knownWindows;
+    QTimer               m_timer;
+    QString              m_last_error;
+    QString              m_client_name;
+    QDateTime            m_last_request;
+    qint64               m_last_activated = 0;
+    quint16              m_public_port = 0;
+    bool                 m_is_running = false;
+    bool                 m_is_token_forced = false;
+    QList<McpInstance>   m_known_windows;
 };
 
 #endif // MCP_INTEGRATION_H

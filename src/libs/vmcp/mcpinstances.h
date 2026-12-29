@@ -1,7 +1,7 @@
 /***************************************************************************
  **  @file   mcpinstances.h
  **
- **  @brief  Directory of the running Seamly2D windows (processes) that offer MCP.
+ **  @brief  The Seamly2D windows that are open, published for routing MCP calls.
  **  @copyright
  **  This source code is part of the Seamly2D project, a pattern making
  **  program to create and model patterns of clothing.
@@ -35,27 +35,26 @@ struct McpInstance
 {
     qint64  pid = 0;
     quint16 port = 0;            ///< private loopback port of that window's MCP server
-    QString patternFile;         ///< empty for a pattern that was never saved
+    QString pattern_file;        ///< empty for a pattern that was never saved
     QString title;
     bool    modified = false;
-    qint64  lastActivated = 0;   ///< ms since epoch of the last window activation
+    qint64  last_activated = 0;  ///< ms since epoch of the last window activation
 
     bool operator==(const McpInstance &other) const;
 };
 
-/**
- * @brief The McpInstanceRegistry class publishes this window in a per-user directory, so that the window that owns
- * the public MCP port (the hub) can find all other windows and route tool calls to them.
- *
- * One small JSON file per process: `<dir>/<pid>.json`. Files of processes that no longer exist are ignored and
- * removed when the directory is read.
- */
+/// @brief The McpInstanceRegistry class publishes this window in a per-user directory, so that the window that owns
+/// the public MCP port (the hub) can find all other windows and route tool calls to them.
+///
+/// One small JSON file per process: `<dir>/<pid>.json`. Files of processes that no longer exist are ignored and
+/// removed when the directory is read.
 class McpInstanceRegistry
 {
 public:
     /// Per-user directory (runtime dir, else temp dir). The SEAMLY_MCP_INSTANCE_DIR variable overrides it (tests).
     static QString defaultDirectory();
 
+    /// Uses the process id of this process when `pid` is 0 (a test may pretend to be another process).
     explicit McpInstanceRegistry(const QString &directory = defaultDirectory(), qint64 pid = 0);
 
     qint64  pid() const { return m_pid; }
@@ -70,11 +69,12 @@ public:
 
 private:
     QString fileFor(qint64 pid) const;
+    static bool readInstance(const QString &path, McpInstance &instance);
 
     QString     m_directory;
     qint64      m_pid;
     McpInstance m_published;
-    bool        m_hasPublished = false;
+    bool        m_has_published = false;
 };
 
 #endif // MCPINSTANCES_H

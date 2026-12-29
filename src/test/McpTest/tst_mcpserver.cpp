@@ -1,5 +1,5 @@
 /***************************************************************************
- **  @brief  Tests for the MCP server (Claude connection).
+ **  @brief  Tests for the MCP server (MCP).
  **  @copyright
  **  This source code is part of the Seamly2D project, a pattern making
  **  program to create and model patterns of clothing.
@@ -53,11 +53,11 @@ void TST_McpServer::initTestCase()
     McpTool echo;
     echo.name = QStringLiteral("echo");
     echo.description = QStringLiteral("Returns its argument.");
-    echo.inputSchema = object({{QStringLiteral("type"), QStringLiteral("object")},
+    echo.input_schema = object({{QStringLiteral("type"), QStringLiteral("object")},
                                {QStringLiteral("properties"),
                                 object({{QStringLiteral("text"), object({{QStringLiteral("type"),
                                                                            QStringLiteral("string")}})}})}});
-    echo.readOnly = true;
+    echo.read_only = true;
     echo.handler = [](const QJsonObject &arguments)
     {
         return McpToolResult::ok(QStringLiteral("echo: %1").arg(arguments.value(QStringLiteral("text")).toString()),
@@ -68,18 +68,18 @@ void TST_McpServer::initTestCase()
     McpTool fail;
     fail.name = QStringLiteral("fail");
     fail.description = QStringLiteral("Always reports an error.");
-    fail.inputSchema = object({{QStringLiteral("type"), QStringLiteral("object")}});
+    fail.input_schema = object({{QStringLiteral("type"), QStringLiteral("object")}});
     fail.handler = [](const QJsonObject &) { return McpToolResult::error(QStringLiteral("this did not work")); };
     m_registry.registerTool(fail);
 
     McpTool image;
     image.name = QStringLiteral("image");
     image.description = QStringLiteral("Returns a picture.");
-    image.inputSchema = object({{QStringLiteral("type"), QStringLiteral("object")}});
+    image.input_schema = object({{QStringLiteral("type"), QStringLiteral("object")}});
     image.handler = [](const QJsonObject &)
     {
         McpToolResult result = McpToolResult::ok(QStringLiteral("a picture"));
-        result.imagePng = kPng;
+        result.image_png = kPng;
         return result;
     };
     m_registry.registerTool(image);
@@ -87,7 +87,7 @@ void TST_McpServer::initTestCase()
     McpTool slow;   // spins an event loop like a tool that waits for a dialog
     slow.name = QStringLiteral("slow");
     slow.description = QStringLiteral("Waits a moment.");
-    slow.inputSchema = object({{QStringLiteral("type"), QStringLiteral("object")}});
+    slow.input_schema = object({{QStringLiteral("type"), QStringLiteral("object")}});
     slow.handler = [](const QJsonObject &)
     {
         QEventLoop loop;
@@ -133,7 +133,7 @@ void TST_McpServer::initializeNegotiatesTheVersion()
     QJsonObject reply = call(QStringLiteral("initialize"),
                              object({{QStringLiteral("protocolVersion"), QStringLiteral("2025-03-26")},
                                      {QStringLiteral("capabilities"), QJsonObject()},
-                                     {QStringLiteral("clientInfo"),
+                                     {QStringLiteral("client_info"),
                                       object({{QStringLiteral("name"), QStringLiteral("t")},
                                               {QStringLiteral("version"), QStringLiteral("1")}})}}));
     QCOMPARE(reply.value(QStringLiteral("result")).toObject().value(QStringLiteral("protocolVersion")).toString(),
@@ -143,7 +143,7 @@ void TST_McpServer::initializeNegotiatesTheVersion()
     reply = call(QStringLiteral("initialize"),
                  object({{QStringLiteral("protocolVersion"), QStringLiteral("1999-01-01")},
                          {QStringLiteral("capabilities"), QJsonObject()},
-                         {QStringLiteral("clientInfo"), object({{QStringLiteral("name"), QStringLiteral("t")},
+                         {QStringLiteral("client_info"), object({{QStringLiteral("name"), QStringLiteral("t")},
                                                                 {QStringLiteral("version"), QStringLiteral("1")}})}}));
     QCOMPARE(reply.value(QStringLiteral("result")).toObject().value(QStringLiteral("protocolVersion")).toString(),
              McpServer::LatestProtocolVersion);
@@ -157,7 +157,7 @@ void TST_McpServer::initializeReportsInstructionsAndTools()
         call(QStringLiteral("initialize"),
              object({{QStringLiteral("protocolVersion"), McpServer::LatestProtocolVersion},
                      {QStringLiteral("capabilities"), QJsonObject()},
-                     {QStringLiteral("clientInfo"), object({{QStringLiteral("name"), QStringLiteral("my-client")},
+                     {QStringLiteral("client_info"), object({{QStringLiteral("name"), QStringLiteral("my-client")},
                                                             {QStringLiteral("version"), QStringLiteral("9")}})}}))
             .value(QStringLiteral("result")).toObject();
     QCOMPARE(result.value(QStringLiteral("instructions")).toString(), QStringLiteral("Use echo."));

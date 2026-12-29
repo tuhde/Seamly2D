@@ -41,7 +41,7 @@ McpToolResult McpToolResult::ok(const QString &text, const QJsonValue &structure
 McpToolResult McpToolResult::error(const QString &text)
 {
     McpToolResult result;
-    result.isError = true;
+    result.is_error = true;
     result.text = text;
     return result;
 }
@@ -90,7 +90,7 @@ QJsonArray McpToolRegistry::toolList() const
     QJsonArray list;
     for (const McpTool &tool : m_tools)
     {
-        QJsonObject schema = tool.inputSchema;
+        QJsonObject schema = tool.input_schema;
         if (schema.isEmpty())
         {
             schema = QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}};
@@ -103,9 +103,9 @@ QJsonArray McpToolRegistry::toolList() const
         // Clients sort tools by these hints and may ask for permission accordingly. Everything works on the
         // local application only (openWorldHint false); edits can be undone, so only tools flagged destructive
         // are reported as such.
-        QJsonObject annotations{{QStringLiteral("readOnlyHint"), tool.readOnly},
+        QJsonObject annotations{{QStringLiteral("readOnlyHint"), tool.read_only},
                                 {QStringLiteral("openWorldHint"), false}};
-        if (!tool.readOnly)
+        if (!tool.read_only)
         {
             annotations.insert(QStringLiteral("destructiveHint"), tool.destructive);
         }
@@ -118,24 +118,25 @@ QJsonArray McpToolRegistry::toolList() const
 //---------------------------------------------------------------------------------------------------------------------
 McpToolResult McpToolRegistry::call(const QString &name, const QJsonObject &arguments) const
 {
+    McpToolResult result = McpToolResult::error(QStringLiteral("Unknown tool '%1'.").arg(name));
     for (const McpTool &tool : m_tools)
     {
-        if (tool.name != name)
+        if (tool.name == name)
         {
-            continue;
-        }
-        try
-        {
-            return tool.handler(arguments);
-        }
-        catch (const std::exception &e)
-        {
-            return McpToolResult::error(QStringLiteral("Tool '%1' failed: %2").arg(name, QString::fromUtf8(e.what())));
-        }
-        catch (...)
-        {
-            return McpToolResult::error(QStringLiteral("Tool '%1' failed with an unknown error.").arg(name));
+            try
+            {
+                result = tool.handler(arguments);
+            }
+            catch (const std::exception &e)
+            {
+                result = McpToolResult::error(
+                    QStringLiteral("Tool '%1' failed: %2").arg(name, QString::fromUtf8(e.what())));
+            }
+            catch (...)
+            {
+                result = McpToolResult::error(QStringLiteral("Tool '%1' failed with an unknown error.").arg(name));
+            }
         }
     }
-    return McpToolResult::error(QStringLiteral("Unknown tool '%1'.").arg(name));
+    return result;
 }

@@ -240,6 +240,18 @@ DEPENDPATH += $$PWD/../../libs/vwidgets
 win32:!win32-g++: PRE_TARGETDEPS += $$OUT_PWD/../../libs/vwidgets/$${DESTDIR}/vwidgets.lib
 else:unix|win32-g++: PRE_TARGETDEPS += $$OUT_PWD/../../libs/vwidgets/$${DESTDIR}/libvwidgets.a
 
+# Optional MCP (Model Context Protocol) server, built only with: qmake CONFIG+=with_mcp
+with_mcp {
+    DEFINES += WITH_MCP
+    include(mcp/mcp.pri)
+
+    unix|win32: LIBS += -L$$OUT_PWD/../../libs/vmcp/$${DESTDIR}/ -lvmcp
+    INCLUDEPATH += $$PWD/../../libs/vmcp
+    DEPENDPATH += $$PWD/../../libs/vmcp
+    win32:!win32-g++: PRE_TARGETDEPS += $$OUT_PWD/../../libs/vmcp/$${DESTDIR}/vmcp.lib
+    else:unix|win32-g++: PRE_TARGETDEPS += $$OUT_PWD/../../libs/vmcp/$${DESTDIR}/libvmcp.a
+}
+
 # VFormat static library (depend on VPatternDB, IFC)
 unix|win32: LIBS += -L$$OUT_PWD/../../libs/vformat/$${DESTDIR}/ -lvformat
 
@@ -248,15 +260,6 @@ DEPENDPATH += $$PWD/../../libs/vformat
 
 win32:!win32-g++: PRE_TARGETDEPS += $$OUT_PWD/../../libs/vformat/$${DESTDIR}/vformat.lib
 else:unix|win32-g++: PRE_TARGETDEPS += $$OUT_PWD/../../libs/vformat/$${DESTDIR}/libvformat.a
-
-# VMcp static library (Model Context Protocol server, depends on Qt network only)
-unix|win32: LIBS += -L$$OUT_PWD/../../libs/vmcp/$${DESTDIR}/ -lvmcp
-
-INCLUDEPATH += $$PWD/../../libs/vmcp
-DEPENDPATH += $$PWD/../../libs/vmcp
-
-win32:!win32-g++: PRE_TARGETDEPS += $$OUT_PWD/../../libs/vmcp/$${DESTDIR}/vmcp.lib
-else:unix|win32-g++: PRE_TARGETDEPS += $$OUT_PWD/../../libs/vmcp/$${DESTDIR}/libvmcp.a
 
 #VPatternDB static library (depend on vgeometry, vmisc, VLayout)
 unix|win32: LIBS += -L$$OUT_PWD/../../libs/vpatterndb/$${DESTDIR} -lvpatterndb

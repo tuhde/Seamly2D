@@ -89,16 +89,6 @@ public:
     bool           GetGraphicalOutput() const;
     void           SetGraphicalOutput(const bool &value);
 
-    bool           GetMcpEnabled() const;
-    void           SetMcpEnabled(const bool &value);
-
-    quint16        GetMcpPort() const;
-    void           SetMcpPort(const quint16 &value);
-    /// Token the MCP clients authenticate with; kept so that the client configuration stays valid.
-    QString        GetMcpToken() const;
-    void           SetMcpToken(const QString &value);
-    static quint16 GetDefMcpPort();
-
     QString        GetServer() const;
     void           SetServer(const QString &value);
 
