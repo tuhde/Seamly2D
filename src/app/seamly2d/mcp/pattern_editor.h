@@ -114,6 +114,9 @@ public:
     /// Tool `screenshot`: returns a PNG image of the current view.
     static McpToolResult screenshot(const QJsonObject &arguments);
 
+    /// Tool `open_pattern`: opens a pattern file into an empty window, after the user allowed it.
+    static McpToolResult openPattern(const QJsonObject &arguments);
+
     /// Tool `save_pattern`: saves the pattern to its file or to a new path, after the user allowed it.
     static McpToolResult savePattern(const QJsonObject &arguments);
 

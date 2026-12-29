@@ -67,6 +67,7 @@ private slots:
     void savePatternWritesTheFile();
     void viewToolsZoomSwitchAndTakePictures();
     void exportLayoutWritesFiles();
+    void openPatternOnlyOpensIntoAnEmptyWindow();
 
 private:
     QString     appBinary() const;

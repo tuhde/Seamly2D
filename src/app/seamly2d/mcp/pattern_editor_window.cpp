@@ -1116,6 +1116,68 @@ McpToolResult PatternEditor::deleteDraftBlock(const QJsonObject &arguments)
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::openPattern(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    QString error;
+    MainWindow *window = mainWindow(error);
+    const QFileInfo info(textArg(arguments, "path"));
+    QString measurements = textArg(arguments, "measurements_path");
+    const QFileInfo measurement_info(measurements);
+    if (window != nullptr
+        && (window->isWindowModified() || !qApp->getFilePath().isEmpty() || window->draft_block_combobox->count() > 0))
+    {
+        error = QStringLiteral("This window already contains a pattern. A file can only be opened into an empty "
+                               "window (Seamly2D would open a new window without an MCP connection). Save the "
+                               "current pattern and close it first, or ask the user to open the file.");
+    }
+    else if (window != nullptr && !info.isAbsolute())
+    {
+        error = QStringLiteral("'path' must be an absolute path.");
+    }
+    else if (window != nullptr && info.suffix() != sm2dExt && info.suffix() != valExt)
+    {
+        error = QStringLiteral("Pattern files end in .%1 (got \"%2\").").arg(sm2dExt, info.fileName());
+    }
+    else if (window != nullptr && (!info.isFile() || !info.isReadable()))
+    {
+        error = QStringLiteral("\"%1\" does not exist or cannot be read.").arg(info.absoluteFilePath());
+    }
+    else if (window != nullptr && !measurements.isEmpty()
+             && (!measurement_info.isAbsolute() || !measurement_info.isFile() || !measurement_info.isReadable()))
+    {
+        error = QStringLiteral("'measurements_path' must be the absolute path of an existing measurement file.");
+    }
+
+    const QString file = QDir::cleanPath(info.absoluteFilePath());
+    if (error.isEmpty()
+        && !confirmFileAccess(window, QObject::tr("An MCP client wants to open a pattern"),
+                              QObject::tr("An MCP client wants to open this pattern file:\n\n%1").arg(file), file))
+    {
+        error = QStringLiteral("The user did not allow opening \"%1\".").arg(file);
+    }
+    if (error.isEmpty())
+    {
+        measurements = measurements.isEmpty() ? measurements : measurement_info.absoluteFilePath();
+        if (!window->LoadPattern(file, measurements))
+        {
+            error = QStringLiteral("The pattern could not be loaded (see the message in Seamly2D).");
+        }
+    }
+
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else
+    {
+        const McpToolResult info_result = getPatternInfo(QJsonObject());
+        result = McpToolResult::ok(QStringLiteral("Opened the pattern:"), info_result.structured);
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 McpToolResult PatternEditor::savePattern(const QJsonObject &arguments)
 {
     McpToolResult result;

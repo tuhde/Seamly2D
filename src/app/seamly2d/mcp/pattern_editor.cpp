@@ -4157,6 +4157,22 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
         [](const QJsonObject &arguments) { return PatternEditor::deleteDraftBlock(arguments); }));
 
     registry.registerTool(deleteTool(
+        QStringLiteral("open_pattern"),
+        QStringLiteral("Opens an existing pattern file (.sm2d) into this window. Only works while the window is "
+                       "empty (no pattern, no unsaved changes): otherwise Seamly2D would open another window that "
+                       "this connection cannot control, and the call fails with an explanation. Seamly2D asks the "
+                       "user to confirm the file first. Optionally give the absolute path of a measurement file "
+                       "(.smis/.smms) to use instead of the one the pattern refers to. 'path' must be absolute."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("path"),
+                                  stringProperty(QStringLiteral("Absolute path of the .sm2d file."))},
+                                 {QStringLiteral("measurements_path"),
+                                  stringProperty(QStringLiteral("Optional absolute path of a measurement file."))}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("path")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::openPattern(arguments); }));
+
+    registry.registerTool(deleteTool(
         QStringLiteral("save_pattern"),
         QStringLiteral("Saves the pattern to a .sm2d file. Without 'path' it saves to the file the pattern was "
                        "opened from or saved to before. The first time in a session that a file is written, "

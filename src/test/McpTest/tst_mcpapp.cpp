@@ -992,3 +992,15 @@ void TST_McpApp::exportLayoutWritesFiles()
     fails(QStringLiteral("export_layout"), changed(QStringLiteral("directory"), QString()));
 }
 
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::openPatternOnlyOpensIntoAnEmptyWindow()
+{
+    // The window of the test already holds a pattern, so every call is refused and the pattern stays as it is.
+    const QJsonObject before = ok(QStringLiteral("get_pattern_info"));
+    fails(QStringLiteral("open_pattern"), QJsonObject{{QStringLiteral("path"), m_work_dir.path()
+                                                                               + QStringLiteral("/saved.sm2d")}});
+    fails(QStringLiteral("open_pattern"), QJsonObject{{QStringLiteral("path"), QStringLiteral("relative.sm2d")}});
+    fails(QStringLiteral("open_pattern"), QJsonObject());
+    QCOMPARE(ok(QStringLiteral("get_pattern_info")), before);
+}
+
