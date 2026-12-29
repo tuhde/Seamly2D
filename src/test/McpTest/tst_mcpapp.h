@@ -66,6 +66,7 @@ private slots:
     void draftBlocksAreAddedRenamedAndDeleted();
     void savePatternWritesTheFile();
     void viewToolsZoomSwitchAndTakePictures();
+    void exportLayoutWritesFiles();
 
 private:
     QString     appBinary() const;

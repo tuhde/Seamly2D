@@ -3988,6 +3988,75 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
             {QStringLiteral("required"), QJsonArray{QStringLiteral("piece_id")}}},
         [](const QJsonObject &arguments) { return PatternEditor::setLabel(arguments); }));
 
+    registry.registerTool(deleteTool(
+        QStringLiteral("export_layout"),
+        QStringLiteral("Exports the pattern pieces to files. mode \"layout\" (default) arranges all pieces on pages "
+                       "of the chosen paper, as for printing or cutting; mode \"pieces\" exports every piece on its "
+                       "own. Needs at least one piece (add_piece). 'directory' (absolute) is where the files go; "
+                       "they are named after 'name' (default: the pattern's file name) and numbered per page. "
+                       "Seamly2D asks the user to confirm the folder first (and warns if files would be replaced). "
+                       "A piece that does not fit the paper is reported before anything is written. If pieces that "
+                       "would fit together end up on separate pages, allow 'rotate' or reduce 'margin' and 'gap'. "
+                       "The result lists the written files and the number of pages."),
+        QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("object")},
+            {QStringLiteral("properties"),
+             QJsonObject{
+                 {QStringLiteral("directory"),
+                  stringProperty(QStringLiteral("Absolute path of the folder to write to (it may be created if its "
+                                                "parent exists)."))},
+                 {QStringLiteral("name"), stringProperty(QStringLiteral("Base file name without extension or "
+                                                                        "folder."))},
+                 {QStringLiteral("format"),
+                  QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                              {QStringLiteral("enum"),
+                               QJsonArray{QStringLiteral("pdf"), QStringLiteral("svg"), QStringLiteral("png"),
+                                          QStringLiteral("jpg"), QStringLiteral("tif"), QStringLiteral("eps"),
+                                          QStringLiteral("ps"), QStringLiteral("dxf"), QStringLiteral("dxf_aama"),
+                                          QStringLiteral("dxf_astm")}},
+                              {QStringLiteral("description"), QStringLiteral("File format, default pdf.")}}},
+                 {QStringLiteral("mode"),
+                  QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                              {QStringLiteral("enum"), QJsonArray{QStringLiteral("layout"), QStringLiteral("pieces")}},
+                              {QStringLiteral("description"),
+                               QStringLiteral("layout = arranged on pages (default); pieces = one file per "
+                                              "piece.")}}},
+                 {QStringLiteral("paper"),
+                  stringProperty(QStringLiteral("Layout mode: page size A0, A1, A2, A3, A4 (default), Letter, Legal "
+                                                "or Tabloid."))},
+                                 {QStringLiteral("paper_width"),
+                                  QJsonObject{{QStringLiteral("type"), QStringLiteral("number")},
+                                              {QStringLiteral("description"),
+                                               QStringLiteral("Custom page width in paper_unit (instead of 'paper'; "
+                                                              "needs paper_height).")}}},
+                                 {QStringLiteral("paper_height"),
+                                  QJsonObject{{QStringLiteral("type"), QStringLiteral("number")},
+                                              {QStringLiteral("description"),
+                                               QStringLiteral("Custom page height in paper_unit.")}}},
+                 {QStringLiteral("paper_unit"),
+                  QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                              {QStringLiteral("enum"), QJsonArray{QStringLiteral("mm"), QStringLiteral("cm"),
+                                                                  QStringLiteral("inch")}},
+                              {QStringLiteral("description"),
+                               QStringLiteral("Unit of paper_width, paper_height and margin (default mm).")}}},
+                                 {QStringLiteral("margin"),
+                                  QJsonObject{{QStringLiteral("type"), QStringLiteral("number")},
+                                              {QStringLiteral("description"),
+                                               QStringLiteral("Page margin on all sides, in paper_unit.")}}},
+                                 {QStringLiteral("gap"),
+                                  QJsonObject{{QStringLiteral("type"), QStringLiteral("number")},
+                                              {QStringLiteral("description"),
+                                               QStringLiteral("Space between pieces on a page, in mm.")}}},
+                 {QStringLiteral("rotate"),
+                  QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
+                              {QStringLiteral("description"), QStringLiteral("Allow rotating pieces to save "
+                                                                             "space.")}}},
+                 {QStringLiteral("crop"),
+                  QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
+                              {QStringLiteral("description"), QStringLiteral("Crop each page to its content.")}}}}},
+            {QStringLiteral("required"), QJsonArray{QStringLiteral("directory")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::exportLayout(arguments); }));
+
     registry.registerTool(readOnlyTool(
         QStringLiteral("fit_view"),
         QStringLiteral("Zooms the canvas so that the user sees what you worked on; call it after drawing. target "

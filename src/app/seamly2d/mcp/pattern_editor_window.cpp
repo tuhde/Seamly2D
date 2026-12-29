@@ -31,11 +31,13 @@
 
 #include <QBuffer>
 #include <QCheckBox>
+#include <QDateTime>
 #include <QDir>
 #include <QDomElement>
 #include <QDomNamedNodeMap>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QImage>
 #include <QMessageBox>
 #include <QPainter>
@@ -44,11 +46,15 @@
 #include <QUndoStack>
 
 #include "../core/application_2d.h"
+#include "../dialogs/export_layout_dialog.h"
+#include "../dialogs/layoutsettings_dialog.h"
 #include "../mainwindow.h"
 #include "../xml/vpattern.h"
 #include "ui_mainwindow.h"
 #include "../../../libs/ifc/xml/vpatternconverter.h"
 #include "../../../libs/vgeometry/vpointf.h"
+#include "../../../libs/vlayout/vlayoutgenerator.h"
+#include "../../../libs/vlayout/vlayoutpiece.h"
 #include "../../../libs/vmisc/def.h"
 #include "../../../libs/vmisc/vlockguard.h"
 #include "../../../libs/vpatterndb/vcontainer.h"
@@ -434,7 +440,352 @@ QImage sceneImage(QGraphicsScene *scene, int max_size)
     }
     return image;
 }
+//---------------------------------------------------------------------------------------------------------------------
+/// What to export and where to, as asked for by the arguments.
+struct ExportRequest
+{
+    QString            format_name;
+    LayoutExportFormat format = LayoutExportFormat::PDF;
+    QString            mode;        ///< "layout" (pieces arranged on pages) or "pieces" (one file per piece)
+    QString            directory;   ///< absolute, cleaned
+    QString            name;        ///< base file name
+};
+
+//---------------------------------------------------------------------------------------------------------------------
+QString textArg(const QJsonObject &arguments, const char *key)
+{
+    return arguments.value(QLatin1String(key)).toString().trimmed();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The number argument `key`; `given` tells whether there was one.
+double numberArg(const QJsonObject &arguments, const char *key, bool &given)
+{
+    const QJsonValue value = arguments.value(QLatin1String(key));
+    given = value.isDouble();
+    return value.toDouble();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Checks the folder; sets `error` when files cannot be written there.
+void checkExportDirectory(const QFileInfo &info, QString &error)
+{
+    if (info.exists() && (!info.isDir() || !info.isWritable()))
+    {
+        error = QStringLiteral("\"%1\" is not a writable folder.").arg(info.absoluteFilePath());
+    }
+    else if (!info.exists())
+    {
+        const QFileInfo parent(info.dir().absolutePath());
+        if (!parent.exists() || !parent.isWritable())
+        {
+            error = QStringLiteral("The folder \"%1\" does not exist and cannot be created.")
+                        .arg(info.absoluteFilePath());
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Reads format, mode, folder and file name; sets `error` when one of them is wrong.
+ExportRequest readExportRequest(const QJsonObject &arguments, QString &error)
+{
+    static const QMap<QString, LayoutExportFormat> formats{
+        {QStringLiteral("svg"), LayoutExportFormat::SVG},   {QStringLiteral("pdf"), LayoutExportFormat::PDF},
+        {QStringLiteral("png"), LayoutExportFormat::PNG},   {QStringLiteral("jpg"), LayoutExportFormat::JPG},
+        {QStringLiteral("tif"), LayoutExportFormat::TIF},   {QStringLiteral("eps"), LayoutExportFormat::EPS},
+        {QStringLiteral("ps"), LayoutExportFormat::PS},
+        {QStringLiteral("dxf"), LayoutExportFormat::DXF_AC1015_Flat},
+        {QStringLiteral("dxf_aama"), LayoutExportFormat::DXF_AC1015_AAMA},
+        {QStringLiteral("dxf_astm"), LayoutExportFormat::DXF_AC1015_ASTM}};
+    static const QRegularExpression valid_name(QStringLiteral("^[\\p{L}\\p{N}_][\\p{L}\\p{N}_ .-]*$"));
+    ExportRequest request;
+    request.format_name = textArg(arguments, "format").isEmpty() ? QStringLiteral("pdf")
+                                                                 : textArg(arguments, "format").toLower();
+    request.mode = textArg(arguments, "mode").isEmpty() ? QStringLiteral("layout") : textArg(arguments, "mode");
+    const QFileInfo directory(textArg(arguments, "directory"));
+    request.directory = QDir::cleanPath(directory.absoluteFilePath());
+    request.name = textArg(arguments, "name");
+    if (request.name.isEmpty())
+    {
+        request.name = qApp->getFilePath().isEmpty() ? QStringLiteral("pattern")
+                                                     : QFileInfo(qApp->getFilePath()).baseName();
+    }
+
+    if (!formats.contains(request.format_name))
+    {
+        error = QStringLiteral("Unknown format \"%1\". Use one of: %2.")
+                    .arg(request.format_name, QStringList(formats.keys()).join(QStringLiteral(", ")));
+    }
+    else if (request.mode != QLatin1String("layout") && request.mode != QLatin1String("pieces"))
+    {
+        error = QStringLiteral("'mode' must be \"layout\" (pieces arranged on pages) or \"pieces\" (each piece on "
+                               "its own).");
+    }
+    else if (textArg(arguments, "directory").isEmpty() || !directory.isAbsolute())
+    {
+        error = QStringLiteral("'directory' is required and must be an absolute path.");
+    }
+    else if (!request.name.contains(valid_name) || request.name.contains(QLatin1String("..")))
+    {
+        error = QStringLiteral("'name' must be a plain file name without folders (letters, digits, _ - . and "
+                               "spaces).");
+    }
+    else
+    {
+        checkExportDirectory(directory, error);
+    }
+    request.format = formats.value(request.format_name, LayoutExportFormat::PDF);
+    return request;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Chooses the page: a standard paper or a custom size; sets `error` when the arguments do not fit together.
+void selectPaper(const QJsonObject &arguments, LayoutSettingsDialog &settings, const QString &unit_name, QString &error)
+{
+    static const QMap<QString, PaperSizeFormat> papers{
+        {QStringLiteral("A0"), PaperSizeFormat::A0},        {QStringLiteral("A1"), PaperSizeFormat::A1},
+        {QStringLiteral("A2"), PaperSizeFormat::A2},        {QStringLiteral("A3"), PaperSizeFormat::A3},
+        {QStringLiteral("A4"), PaperSizeFormat::A4},        {QStringLiteral("LETTER"), PaperSizeFormat::Letter},
+        {QStringLiteral("LEGAL"), PaperSizeFormat::Legal},  {QStringLiteral("TABLOID"), PaperSizeFormat::Tabloid}};
+    bool has_width = false;
+    bool has_height = false;
+    const double width = numberArg(arguments, "paper_width", has_width);
+    const double height = numberArg(arguments, "paper_height", has_height);
+    const Unit paper_unit = StrToUnits(unit_name);
+    const QString paper = textArg(arguments, "paper").isEmpty() ? QStringLiteral("A4")
+                                                                : textArg(arguments, "paper").toUpper();
+    if (has_width || has_height)
+    {
+        if (!has_width || !has_height || width <= 0 || height <= 0)
+        {
+            error = QStringLiteral("A custom page needs both 'paper_width' and 'paper_height' (greater than 0).");
+        }
+        else
+        {
+            settings.SelectTemplate(PaperSizeFormat::Custom);
+            settings.SelectPaperUnit(unit_name);
+            settings.SetPaperWidth(UnitConvertor(width, paper_unit, Unit::Px));
+            settings.SetPaperHeight(UnitConvertor(height, paper_unit, Unit::Px));
+        }
+    }
+    else if (!papers.contains(paper))
+    {
+        error = QStringLiteral("Unknown paper \"%1\". Use one of: %2, or give paper_width, paper_height and "
+                               "paper_unit.").arg(paper, QStringList(papers.keys()).join(QStringLiteral(", ")));
+    }
+    else
+    {
+        settings.SelectTemplate(papers.value(paper));
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Margin, gap, rotation and cropping; sets `error` for negative values.
+void selectSpacing(const QJsonObject &arguments, LayoutSettingsDialog &settings, const QString &unit_name,
+                   QString &error)
+{
+    bool has_margin = false;
+    bool has_gap = false;
+    const double margin = numberArg(arguments, "margin", has_margin);
+    const double gap = numberArg(arguments, "gap", has_gap);
+    if (has_margin && margin < 0)
+    {
+        error = QStringLiteral("'margin' must not be negative.");
+    }
+    else if (has_gap && gap < 0)
+    {
+        error = QStringLiteral("'gap' must not be negative.");
+    }
+    else
+    {
+        if (has_margin)
+        {
+            const qreal px = UnitConvertor(margin, StrToUnits(unit_name), Unit::Px);
+            settings.SetFields(QMarginsF(px, px, px, px));
+        }
+        if (has_gap)
+        {
+            settings.SelectLayoutUnit(QStringLiteral("mm"));
+            settings.setLayoutGap(UnitConvertor(gap, Unit::Mm, Unit::Px));
+        }
+        if (arguments.contains(QStringLiteral("rotate")))
+        {
+            settings.SetRotate(arguments.value(QStringLiteral("rotate")).toBool(false));
+        }
+        settings.SetAutoCrop(arguments.value(QStringLiteral("crop")).toBool(false));
+        settings.DialogAccepted();
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// A piece that does not fit makes the layout fail with a blocking message box; check before. Sets `error`.
+void checkPiecesFit(const LayoutSettingsDialog &settings, const QVector<VLayoutPiece> &pieces, QString &error)
+{
+    const QMarginsF fields = settings.IsIgnoreAllFields() ? QMarginsF() : settings.GetFields();
+    const double available_width = settings.GetPaperWidth() - fields.left() - fields.right();
+    const double available_height = settings.GetPaperHeight() - fields.top() - fields.bottom();
+    for (auto it = pieces.constBegin(); it != pieces.constEnd() && error.isEmpty(); ++it)
+    {
+        // pieceBoundingRect() includes the seam allowance; LayoutBoundingRect() would need the layout generator.
+        const QRectF box = it->pieceBoundingRect();
+        const bool fits = (box.width() <= available_width && box.height() <= available_height)
+                          || (settings.GetRotate() && box.width() <= available_height
+                              && box.height() <= available_width);
+        if (!it->getContourPoints().isEmpty() && !fits)
+        {
+            error = QStringLiteral("The piece \"%1\" (%2 x %3 %4, including its seam allowance) does not fit on the "
+                                   "page (%5 x %6 %4 printable). Choose a bigger paper, or allow rotating "
+                                   "('rotate').")
+                        .arg(it->GetName())
+                        .arg(qApp->fromPixel(box.width()), 0, 'f', 1).arg(qApp->fromPixel(box.height()), 0, 'f', 1)
+                        .arg(UnitsToStr(qApp->patternUnit()))
+                        .arg(qApp->fromPixel(available_width), 0, 'f', 1)
+                        .arg(qApp->fromPixel(available_height), 0, 'f', 1);
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The files in the folder that were written since `started`.
+QJsonArray writtenFiles(const ExportRequest &request, const QDateTime &started)
+{
+    QJsonArray files;
+    const QFileInfoList written = QDir(request.directory).entryInfoList(QStringList{request.name + QLatin1String("*")},
+                                                                       QDir::Files, QDir::Name);
+    for (const QFileInfo &file : written)
+    {
+        if (file.lastModified() >= started)
+        {
+            files.append(QJsonObject{{QStringLiteral("path"), file.absoluteFilePath()},
+                                     {QStringLiteral("bytes"), static_cast<qint64>(file.size())}});
+        }
+    }
+    return files;
+}
+
 } // namespace
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::exportLayout(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    QString error;
+    MainWindow *window = mainWindow(error);
+    ExportRequest request;
+    QVector<VLayoutPiece> pieces;
+    VLayoutGeneratorPtr generator(new VLayoutGenerator());
+    LayoutSettingsDialog settings(generator.get(), nullptr, true);   // never shown; same model the command line uses
+    if (window != nullptr && qApp->getCurrentData()->DataPieces()->isEmpty())
+    {
+        error = QStringLiteral("The pattern has no pieces yet; create them with add_piece first.");
+    }
+    else if (window != nullptr)
+    {
+        request = readExportRequest(arguments, error);
+        pieces = MainWindow::preparePiecesForLayout(*qApp->getCurrentData()->DataPieces());
+    }
+    // Validated before the user is asked.
+    if (error.isEmpty() && request.mode == QLatin1String("layout"))
+    {
+        const QString paper_unit = textArg(arguments, "paper_unit").toLower();
+        const QString unit_name = paper_unit.isEmpty() ? QStringLiteral("mm") : paper_unit;
+        if (unit_name != QLatin1String("mm") && unit_name != QLatin1String("cm") && unit_name != QLatin1String("inch"))
+        {
+            error = QStringLiteral("'paper_unit' must be \"mm\", \"cm\" or \"inch\".");
+        }
+        else
+        {
+            selectPaper(arguments, settings, unit_name, error);
+        }
+        if (error.isEmpty())
+        {
+            selectSpacing(arguments, settings, unit_name, error);
+        }
+        if (error.isEmpty())
+        {
+            checkPiecesFit(settings, pieces, error);
+        }
+    }
+
+    if (error.isEmpty())
+    {
+        const QString suffix = ExportLayoutDialog::exportFormatSuffix(request.format);
+        const QStringList existing = QDir(request.directory).entryList(
+            QStringList{request.name + QLatin1String("*") + suffix}, QDir::Files);
+        const QString replaced = existing.isEmpty() ? QString()
+                                                    : QObject::tr("\n\n%1 existing file(s) with such names will be "
+                                                                  "replaced.").arg(existing.size());
+        if (!confirmFileAccess(window, QObject::tr("An MCP client wants to export the pattern"),
+                               QObject::tr("An MCP client wants to export the pattern pieces as %1 to this "
+                                           "folder:\n\n%2\n\nFile names: %3*%4%5")
+                                   .arg(request.format_name.toUpper(), request.directory, request.name, suffix,
+                                        replaced),
+                               QStringLiteral("export:") + request.directory))
+        {
+            error = QStringLiteral("The user did not allow exporting to \"%1\".").arg(request.directory);
+        }
+    }
+
+    // The same steps as the command-line export (DoExport), without quitting the program.
+    const QDateTime started = QDateTime::currentDateTime().addSecs(-1);
+    int pages = 0;
+    if (error.isEmpty())
+    {
+        window->pieceList = pieces;
+        try
+        {
+            if (request.mode == QLatin1String("layout"))
+            {
+                generator->setTextAsPaths(false);
+                if (window->LayoutSettings(*generator))
+                {
+                    pages = window->scenes.size();
+                }
+                else
+                {
+                    error = QStringLiteral("The layout could not be created (see the message in Seamly2D).");
+                }
+            }
+            if (error.isEmpty())
+            {
+                ExportLayoutDialog dialog(request.mode == QLatin1String("layout") ? pages : 1,
+                                          request.mode == QLatin1String("layout") ? Draw::Layout : Draw::Modeling,
+                                          request.name, window);
+                dialog.setDestinationPath(request.directory);
+                dialog.selectFormat(request.format);
+                dialog.setBinaryDXFFormat(true);
+                dialog.setTextAsPaths(false);
+                window->ExportData(window->pieceList, dialog);
+            }
+        }
+        catch (const VException &exception)
+        {
+            error = QStringLiteral("Export failed: %1").arg(exception.ErrorMessage());
+        }
+    }
+    const QJsonArray files = error.isEmpty() ? writtenFiles(request, started) : QJsonArray();
+    if (error.isEmpty() && files.isEmpty())
+    {
+        error = QStringLiteral("No file was written to \"%1\" (see the message in Seamly2D).").arg(request.directory);
+    }
+
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else
+    {
+        result = McpToolResult::ok(
+            QStringLiteral("Exported %1 file(s) to %2.").arg(files.size()).arg(request.directory),
+            QJsonObject{{QStringLiteral("mode"), request.mode},
+                        {QStringLiteral("format"), request.format_name},
+                        {QStringLiteral("directory"), request.directory},
+                        {QStringLiteral("pages"), pages},
+                        {QStringLiteral("pieces"), pieces.size()},
+                        {QStringLiteral("files"), files}});
+    }
+    return result;
+}
 
 //---------------------------------------------------------------------------------------------------------------------
 McpToolResult PatternEditor::fitView(const QJsonObject &arguments)

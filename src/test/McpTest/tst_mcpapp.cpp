@@ -933,3 +933,62 @@ void TST_McpApp::viewToolsZoomSwitchAndTakePictures()
     fails(QStringLiteral("show_mode"), QJsonObject{{QStringLiteral("mode"), QStringLiteral("layout")}});
 }
 
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::exportLayoutWritesFiles()
+{
+    const QString folder = m_work_dir.path() + QStringLiteral("/export");
+    const auto request = [&folder](const QString &format, const QString &mode)
+    {
+        return QJsonObject{{QStringLiteral("directory"), folder}, {QStringLiteral("name"), QStringLiteral("out")},
+                           {QStringLiteral("format"), format}, {QStringLiteral("mode"), mode}};
+    };
+
+    // Pages with the pieces arranged on them, and every piece on its own.
+    const QJsonObject layout = ok(QStringLiteral("export_layout"),
+                                  request(QStringLiteral("svg"), QStringLiteral("layout")));
+    QVERIFY(layout.value(QStringLiteral("pages")).toInt() >= 1);
+    QVERIFY(!layout.value(QStringLiteral("files")).toArray().isEmpty());
+    for (const QJsonValue &file : layout.value(QStringLiteral("files")).toArray())
+    {
+        QVERIFY(QFileInfo(file.toObject().value(QStringLiteral("path")).toString()).size() > 0);
+    }
+    const QJsonObject pieces = ok(QStringLiteral("export_layout"), request(QStringLiteral("pdf"),
+                                                                        QStringLiteral("pieces")));
+    bool has_pdf = false;
+    for (const QJsonValue &file : pieces.value(QStringLiteral("files")).toArray())
+    {
+        has_pdf = has_pdf || file.toObject().value(QStringLiteral("path")).toString().endsWith(QStringLiteral(".pdf"));
+    }
+    QVERIFY(has_pdf);
+
+    // A custom page and spacing work; wrong input is refused before anything is written.
+    QJsonObject custom = request(QStringLiteral("svg"), QStringLiteral("layout"));
+    custom.insert(QStringLiteral("paper_width"), 100);
+    custom.insert(QStringLiteral("paper_height"), 150);
+    custom.insert(QStringLiteral("paper_unit"), QStringLiteral("cm"));
+    custom.insert(QStringLiteral("margin"), 1);
+    custom.insert(QStringLiteral("gap"), 2);
+    custom.insert(QStringLiteral("rotate"), true);
+    ok(QStringLiteral("export_layout"), custom);
+    QJsonObject tiny = custom;
+    tiny.insert(QStringLiteral("paper_width"), 1);
+    tiny.insert(QStringLiteral("paper_height"), 1);
+    fails(QStringLiteral("export_layout"), tiny);
+    const auto changed = [&request](const QString &key, const QJsonValue &value)
+    {
+        QJsonObject arguments = request(QStringLiteral("svg"), QStringLiteral("layout"));
+        arguments.insert(key, value);
+        return arguments;
+    };
+    fails(QStringLiteral("export_layout"), changed(QStringLiteral("format"), QStringLiteral("docx")));
+    fails(QStringLiteral("export_layout"), changed(QStringLiteral("mode"), QStringLiteral("sideways")));
+    fails(QStringLiteral("export_layout"), changed(QStringLiteral("paper"), QStringLiteral("A9")));
+    fails(QStringLiteral("export_layout"), changed(QStringLiteral("paper_width"), 100));
+    fails(QStringLiteral("export_layout"), changed(QStringLiteral("margin"), -1));
+    fails(QStringLiteral("export_layout"), changed(QStringLiteral("gap"), -1));
+    fails(QStringLiteral("export_layout"), changed(QStringLiteral("paper_unit"), QStringLiteral("yard")));
+    fails(QStringLiteral("export_layout"), changed(QStringLiteral("name"), QStringLiteral("../escape")));
+    fails(QStringLiteral("export_layout"), changed(QStringLiteral("directory"), QStringLiteral("relative")));
+    fails(QStringLiteral("export_layout"), changed(QStringLiteral("directory"), QString()));
+}
+

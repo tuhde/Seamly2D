@@ -102,6 +102,9 @@ public:
     /// Tool `delete_draft_block`: deletes a draft block with all its objects as one undo step.
     static McpToolResult deleteDraftBlock(const QJsonObject &arguments);
 
+    /// Tool `export_layout`: writes the pieces to files, on pages or one file per piece, after the user allowed it.
+    static McpToolResult exportLayout(const QJsonObject &arguments);
+
     /// Tool `fit_view`: zooms the canvas to the drawing, the active draft block or one piece.
     static McpToolResult fitView(const QJsonObject &arguments);
 
