@@ -1783,6 +1783,7 @@ void VPattern::ParseNodePoint(const QDomElement &domElement, const Document &par
         catch (const VExceptionBadId &error)
         { // Possible case. Parent was deleted, but the node object is still here.
             Q_UNUSED(error)
+            data->UpdateId(id); // keep the id reserved, or a new object could get it and the ids collide on save
             return;// Just ignore
         }
 
@@ -2808,6 +2809,7 @@ void VPattern::ParseNodeSpline(const QDomElement &domElement, const Document &pa
         catch (const VExceptionBadId &error)
         { // Possible case. Parent was deleted, but the node object is still here.
             Q_UNUSED(error)
+            data->UpdateId(id); // keep the id reserved, or a new object could get it and the ids collide on save
             return;// Just ignore
         }
 
@@ -2854,6 +2856,7 @@ void VPattern::ParseNodeSplinePath(const QDomElement &domElement, const Document
         catch (const VExceptionBadId &error)
         { // Possible case. Parent was deleted, but the node object is still here.
             Q_UNUSED(error)
+            data->UpdateId(id); // keep the id reserved, or a new object could get it and the ids collide on save
             return;// Just ignore
         }
         VNodeSplinePath::Create(this, data, id, idObject, parse, Source::FromFile, "", idTool);
@@ -2989,6 +2992,7 @@ void VPattern::ParseNodeEllipticalArc(const QDomElement &domElement, const Docum
         catch (const VExceptionBadId &error)
         { // Possible case. Parent was deleted, but the node object is still here.
             Q_UNUSED(error)
+            data->UpdateId(id); // keep the id reserved, or a new object could get it and the ids collide on save
             return;// Just ignore
         }
         arc->setIdObject(idObject);
@@ -3024,6 +3028,7 @@ void VPattern::ParseNodeArc(const QDomElement &domElement, const Document &parse
         catch (const VExceptionBadId &error)
         { // Possible case. Parent was deleted, but the node object is still here.
             Q_UNUSED(error)
+            data->UpdateId(id); // keep the id reserved, or a new object could get it and the ids collide on save
             return;// Just ignore
         }
         arc->setIdObject(idObject);
