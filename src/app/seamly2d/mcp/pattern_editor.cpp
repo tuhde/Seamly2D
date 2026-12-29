@@ -4156,6 +4156,97 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
                     {QStringLiteral("required"), QJsonArray{QStringLiteral("name")}}},
         [](const QJsonObject &arguments) { return PatternEditor::deleteDraftBlock(arguments); }));
 
+    registry.registerTool(readOnlyTool(
+        QStringLiteral("list_standard_measurements"),
+        QStringLiteral("Lists the standard measurement names the program knows (waist_circ, hip_circ, height_knee, "
+                       "...) with their code, label and description. Search with 'query' (matches name, label, "
+                       "description and code, e.g. \"waist\" or \"leg\"); 'limit' caps the list (default 40). Use "
+                       "the names in create_measurements and in formulas."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("query"), stringProperty(QStringLiteral("Text to search for."))},
+                                 {QStringLiteral("limit"),
+                                  idProperty(QStringLiteral("Maximum number of results (1-400)."))}}}},
+        [](const QJsonObject &arguments) { return PatternEditor::listStandardMeasurements(arguments); }));
+
+    registry.registerTool(editingTool(
+        QStringLiteral("create_measurements"),
+        QStringLiteral("Creates a new individual measurement file (.smis) for a person, so that patterns can be "
+                       "drafted from measurements: 'values' maps measurement names to numbers in 'unit' (default: "
+                       "the pattern's unit, or cm). Names are the standard names (see list_standard_measurements) "
+                       "or custom ones written @name. Never overwrites an existing file. Seamly2D asks the user to "
+                       "confirm the new file. It does not change the pattern: use attach_measurements afterwards."),
+        QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("object")},
+            {QStringLiteral("properties"),
+             QJsonObject{
+                 {QStringLiteral("path"),
+                  stringProperty(QStringLiteral("Absolute path of the new file; .smis is appended if missing."))},
+                 {QStringLiteral("values"),
+                  QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                              {QStringLiteral("additionalProperties"),
+                               QJsonObject{{QStringLiteral("type"), QStringLiteral("number")}}},
+                              {QStringLiteral("description"), QStringLiteral("Measurement name -> value.")}}},
+                 {QStringLiteral("unit"),
+                  QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                              {QStringLiteral("enum"), QJsonArray{QStringLiteral("mm"), QStringLiteral("cm"),
+                                                                  QStringLiteral("inch")}}}},
+                 {QStringLiteral("given_name"), stringProperty(QStringLiteral("Optional: the person's given name."))},
+                 {QStringLiteral("family_name"),
+                  stringProperty(QStringLiteral("Optional: the person's family name."))}}},
+            {QStringLiteral("required"), QJsonArray{QStringLiteral("path"), QStringLiteral("values")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::createMeasurements(arguments); }));
+
+    registry.registerTool(editingTool(
+        QStringLiteral("attach_measurements"),
+        QStringLiteral("Makes the open pattern use a measurement file (Measurements > Load Individual or Load "
+                       "Multisize): the file's measurements become available in formulas. An individual file "
+                       "(.smis) can then be changed with set_measurement; a multisize table (.smms/.vst) is "
+                       "calculated for a size and height chosen with set_size. Needs a draft block; refused if the "
+                       "pattern already uses measurements that the file does not contain. Seamly2D asks the user to "
+                       "confirm the file. Not on the undo stack; attach another file to change it. Use "
+                       "create_measurements to make a file first."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("path"),
+                                  stringProperty(QStringLiteral("Absolute path of the measurement file."))}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("path")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::attachMeasurements(arguments); }));
+
+    registry.registerTool(editingTool(
+        QStringLiteral("set_size"),
+        QStringLiteral("Multisize patterns only (a table attached with attach_measurements): chooses the size and/or "
+                       "height the pattern is calculated for, like the Size and Height boxes of the status bar. The "
+                       "values must be offered by the table (the error lists them). Without arguments it just "
+                       "reports the current size, height and the available values. The measurements, formulas and "
+                       "drawing follow; it is not an undo step."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("size"), stringProperty(QStringLiteral("Size, e.g. \"50\"."))},
+                                 {QStringLiteral("height"),
+                                  stringProperty(QStringLiteral("Height, e.g. \"176\"."))}}}},
+        [](const QJsonObject &arguments) { return PatternEditor::setSize(arguments); }));
+
+    registry.registerTool(editingTool(
+        QStringLiteral("set_measurement"),
+        QStringLiteral("Changes the value of a measurement (for example waist_circ) in the measurement file of the "
+                       "pattern; everything that depends on it follows at once. 'value' is in the pattern unit. The "
+                       "measurement file belongs to the person and is shared by every pattern that uses it, so "
+                       "Seamly2D asks the user to confirm the change (and the first change to a file in a session "
+                       "may therefore take a moment). One undo step, which writes the old value back to the file. "
+                       "Only individual measurement files, and only measurements that are stored in the file; see "
+                       "list_variables for names and current values."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("name"),
+                                  stringProperty(QStringLiteral("Measurement name, e.g. waist_circ."))},
+                                 {QStringLiteral("value"),
+                                  QJsonObject{{QStringLiteral("type"), QStringLiteral("number")},
+                                              {QStringLiteral("description"),
+                                               QStringLiteral("New value in the pattern unit.")}}}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("name"), QStringLiteral("value")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::setMeasurement(arguments); }));
+
     registry.registerTool(deleteTool(
         QStringLiteral("open_pattern"),
         QStringLiteral("Opens an existing pattern file (.sm2d) into this window. Only works while the window is "

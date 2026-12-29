@@ -68,6 +68,7 @@ private slots:
     void viewToolsZoomSwitchAndTakePictures();
     void exportLayoutWritesFiles();
     void openPatternOnlyOpensIntoAnEmptyWindow();
+    void measurementsAreCreatedAttachedAndChanged();
 
 private:
     QString     appBinary() const;

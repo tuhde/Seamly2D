@@ -1004,3 +1004,61 @@ void TST_McpApp::openPatternOnlyOpensIntoAnEmptyWindow()
     QCOMPARE(ok(QStringLiteral("get_pattern_info")), before);
 }
 
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::measurementsAreCreatedAttachedAndChanged()
+{
+    // Standard names can be searched.
+    const QJsonObject found = ok(QStringLiteral("list_standard_measurements"),
+                                 QJsonObject{{QStringLiteral("query"), QStringLiteral("waist_circ")}});
+    QVERIFY(found.value(QStringLiteral("matches")).toInt() >= 1);
+    QVERIFY(found.value(QStringLiteral("total")).toInt() > found.value(QStringLiteral("matches")).toInt());
+
+    // A new file; wrong input is refused and an existing file is never overwritten.
+    const QString file = m_work_dir.path() + QStringLiteral("/person");
+    const auto create = [&file](const QJsonValue &values)
+    {
+        return QJsonObject{{QStringLiteral("path"), file}, {QStringLiteral("values"), values},
+                           {QStringLiteral("unit"), QStringLiteral("cm")}};
+    };
+    fails(QStringLiteral("create_measurements"), create(QJsonObject()));
+    fails(QStringLiteral("create_measurements"), create(QJsonObject{{QStringLiteral("not_a_name"), 1}}));
+    fails(QStringLiteral("create_measurements"), create(QJsonObject{{QStringLiteral("waist_circ"), -1}}));
+    fails(QStringLiteral("create_measurements"),
+          create(QJsonObject{{QStringLiteral("waist_circ"), QStringLiteral("x")}}));
+    ok(QStringLiteral("create_measurements"), create(QJsonObject{{QStringLiteral("waist_circ"), 80},
+                                                                  {QStringLiteral("@ease"), 4}}));
+    QVERIFY(QFileInfo::exists(file + QStringLiteral(".smis")));
+    fails(QStringLiteral("create_measurements"), create(QJsonObject{{QStringLiteral("waist_circ"), 80}}));
+    fails(QStringLiteral("attach_measurements"),
+          QJsonObject{{QStringLiteral("path"), QStringLiteral("relative.smis")}});
+    fails(QStringLiteral("attach_measurements"),
+          QJsonObject{{QStringLiteral("path"), m_work_dir.path() + QStringLiteral("/saved.sm2d")}});
+
+    // Attached, the measurement can be used and changed; undo and redo write the file again.
+    const QJsonObject attached = ok(QStringLiteral("attach_measurements"),
+                                    QJsonObject{{QStringLiteral("path"), file + QStringLiteral(".smis")}});
+    QCOMPARE(attached.value(QStringLiteral("measurements")).toInt(), 2);
+    fails(QStringLiteral("set_size"));
+    fails(QStringLiteral("set_measurement"), QJsonObject{{QStringLiteral("name"), QStringLiteral("hip_circ")},
+                                                         {QStringLiteral("value"), 90}});
+    fails(QStringLiteral("set_measurement"), QJsonObject{{QStringLiteral("name"), QStringLiteral("waist_circ")},
+                                                         {QStringLiteral("value"), -5}});
+    fails(QStringLiteral("set_measurement"), QJsonObject{{QStringLiteral("name"), QStringLiteral("waist_circ")}});
+    const QJsonObject changed = ok(QStringLiteral("set_measurement"),
+                                   QJsonObject{{QStringLiteral("name"), QStringLiteral("waist_circ")},
+                                               {QStringLiteral("value"), 85}});
+    QCOMPARE(changed.value(QStringLiteral("value")).toDouble(), 85.0);
+    QCOMPARE(changed.value(QStringLiteral("oldValue")).toDouble(), 80.0);
+    const auto stored = [&file]()
+    {
+        QFile written(file + QStringLiteral(".smis"));
+        written.open(QIODevice::ReadOnly);
+        return written.readAll();
+    };
+    QVERIFY(stored().contains("value=\"85\""));
+    ok(QStringLiteral("undo"));
+    QVERIFY(stored().contains("value=\"80\""));
+    ok(QStringLiteral("redo"));
+    QVERIFY(stored().contains("value=\"85\""));
+}
+

@@ -114,6 +114,21 @@ public:
     /// Tool `screenshot`: returns a PNG image of the current view.
     static McpToolResult screenshot(const QJsonObject &arguments);
 
+    /// Tool `list_standard_measurements`: searches the names of the standard measurements.
+    static McpToolResult listStandardMeasurements(const QJsonObject &arguments);
+
+    /// Tool `create_measurements`: writes a new individual measurement file, after the user allowed it.
+    static McpToolResult createMeasurements(const QJsonObject &arguments);
+
+    /// Tool `attach_measurements`: makes the pattern use a measurement file, after the user allowed it.
+    static McpToolResult attachMeasurements(const QJsonObject &arguments);
+
+    /// Tool `set_size`: chooses the size and height of a multisize pattern.
+    static McpToolResult setSize(const QJsonObject &arguments);
+
+    /// Tool `set_measurement`: changes one value in the measurement file as one undo step.
+    static McpToolResult setMeasurement(const QJsonObject &arguments);
+
     /// Tool `open_pattern`: opens a pattern file into an empty window, after the user allowed it.
     static McpToolResult openPattern(const QJsonObject &arguments);
 

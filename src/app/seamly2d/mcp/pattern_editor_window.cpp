@@ -26,6 +26,7 @@
 // These functions are friends of MainWindow (see mainwindow.h) and drive it like the user does through its menus.
 
 #include "pattern_editor.h"
+#include "pattern_editor_files.h"
 
 #include <functional>
 
@@ -76,6 +77,14 @@ const int min_image_size = 200;
 const int max_image_size = 2000;
 const double image_margin = 0.04;   // of the longer side, around the drawing
 const QString autosave_postfix = QStringLiteral(".autosave");   // as in mainwindow.cpp
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Files the user already allowed the MCP tools to write to in this session.
+QSet<QString> &allowedFiles()
+{
+    static QSet<QString> allowed;
+    return allowed;
+}
 
 //---------------------------------------------------------------------------------------------------------------------
 QString stringArg(const QJsonObject &arguments, const char *key)
@@ -255,43 +264,6 @@ void checkDraftBlockDeletable(const QString &name, int block_count, QString &err
         error = QStringLiteral("Objects of draft block \"%1\" are used by other draft blocks: %2. Delete or change "
                                "those first.").arg(name, dependents.join(QStringLiteral(", ")));
     }
-}
-
-//---------------------------------------------------------------------------------------------------------------------
-/// Files the user already allowed the MCP tools to write to in this session.
-QSet<QString> &allowedFiles()
-{
-    static QSet<QString> allowed;
-    return allowed;
-}
-
-//---------------------------------------------------------------------------------------------------------------------
-/// Asks the user whether the tool may access `key` (a file path). Remembered for the session when the box is ticked.
-bool confirmFileAccess(QWidget *parent, const QString &title, const QString &text, const QString &key)
-{
-    bool allowed = allowedFiles().contains(key);
-    // Test hook (like SEAMLY_MCP_TOKEN): automated tests cannot click a dialog. Never set this in normal use.
-    if (!allowed && !qEnvironmentVariableIsSet("SEAMLY_MCP_ASSUME_YES"))
-    {
-        QMessageBox box(parent);
-        box.setIcon(QMessageBox::Question);
-        box.setWindowTitle(title);
-        box.setText(text);
-        box.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
-        box.setDefaultButton(QMessageBox::No);
-        QCheckBox *remember = new QCheckBox(QObject::tr("Don't ask again for this in this session"), &box);
-        box.setCheckBox(remember);
-        allowed = box.exec() == QMessageBox::Yes;
-        if (allowed && remember->isChecked())
-        {
-            allowedFiles().insert(key);
-        }
-    }
-    else
-    {
-        allowed = true;
-    }
-    return allowed;
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -666,6 +638,35 @@ QJsonArray writtenFiles(const ExportRequest &request, const QDateTime &started)
 } // namespace
 
 //---------------------------------------------------------------------------------------------------------------------
+/// Asks the user whether the tool may access `key` (a file path). Remembered for the session when the box is ticked.
+bool mcp_files::confirmFileAccess(QWidget *parent, const QString &title, const QString &text, const QString &key)
+{
+    bool allowed = allowedFiles().contains(key);
+    // Test hook (like SEAMLY_MCP_TOKEN): automated tests cannot click a dialog. Never set this in normal use.
+    if (!allowed && !qEnvironmentVariableIsSet("SEAMLY_MCP_ASSUME_YES"))
+    {
+        QMessageBox box(parent);
+        box.setIcon(QMessageBox::Question);
+        box.setWindowTitle(title);
+        box.setText(text);
+        box.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
+        box.setDefaultButton(QMessageBox::No);
+        QCheckBox *remember = new QCheckBox(QObject::tr("Don't ask again for this in this session"), &box);
+        box.setCheckBox(remember);
+        allowed = box.exec() == QMessageBox::Yes;
+        if (allowed && remember->isChecked())
+        {
+            allowedFiles().insert(key);
+        }
+    }
+    else
+    {
+        allowed = true;
+    }
+    return allowed;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 McpToolResult PatternEditor::exportLayout(const QJsonObject &arguments)
 {
     McpToolResult result;
@@ -715,7 +716,7 @@ McpToolResult PatternEditor::exportLayout(const QJsonObject &arguments)
         const QString replaced = existing.isEmpty() ? QString()
                                                     : QObject::tr("\n\n%1 existing file(s) with such names will be "
                                                                   "replaced.").arg(existing.size());
-        if (!confirmFileAccess(window, QObject::tr("An MCP client wants to export the pattern"),
+        if (!mcp_files::confirmFileAccess(window, QObject::tr("An MCP client wants to export the pattern"),
                                QObject::tr("An MCP client wants to export the pattern pieces as %1 to this "
                                            "folder:\n\n%2\n\nFile names: %3*%4%5")
                                    .arg(request.format_name.toUpper(), request.directory, request.name, suffix,
@@ -1151,7 +1152,7 @@ McpToolResult PatternEditor::openPattern(const QJsonObject &arguments)
 
     const QString file = QDir::cleanPath(info.absoluteFilePath());
     if (error.isEmpty()
-        && !confirmFileAccess(window, QObject::tr("An MCP client wants to open a pattern"),
+        && !mcp_files::confirmFileAccess(window, QObject::tr("An MCP client wants to open a pattern"),
                               QObject::tr("An MCP client wants to open this pattern file:\n\n%1").arg(file), file))
     {
         error = QStringLiteral("The user did not allow opening \"%1\".").arg(file);
@@ -1200,7 +1201,7 @@ McpToolResult PatternEditor::savePattern(const QJsonObject &arguments)
 
     const bool overwrites = error.isEmpty() && QFileInfo::exists(target);
     if (error.isEmpty()
-        && !confirmFileAccess(window, QObject::tr("An MCP client wants to save the pattern"),
+        && !mcp_files::confirmFileAccess(window, QObject::tr("An MCP client wants to save the pattern"),
                               overwrites ? QObject::tr("An MCP client wants to save the pattern to this file and "
                                                        "replace its content:\n\n%1").arg(target)
                                          : QObject::tr("An MCP client wants to save the pattern to a new "

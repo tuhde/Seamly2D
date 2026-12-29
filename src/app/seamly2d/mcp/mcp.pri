@@ -5,10 +5,12 @@
 HEADERS += \
     $$PWD/mcp_dialog.h \
     $$PWD/mcp_integration.h \
-    $$PWD/pattern_editor.h
+    $$PWD/pattern_editor.h \
+    $$PWD/pattern_editor_files.h
 
 SOURCES += \
     $$PWD/mcp_dialog.cpp \
     $$PWD/mcp_integration.cpp \
     $$PWD/pattern_editor.cpp \
+    $$PWD/pattern_editor_measurements.cpp \
     $$PWD/pattern_editor_window.cpp
