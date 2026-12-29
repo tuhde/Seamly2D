@@ -30,9 +30,11 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QProcessEnvironment>
 #include <QSettings>
 #include <QTcpServer>
+#include <QtMath>
 #include <QtTest>
 
 #include "mcptestclient.h"
@@ -292,6 +294,120 @@ void TST_McpApp::addLineDrawsOnce()
     QVERIFY(line.value(QStringLiteral("id")).toInt() > 0);
     fails(QStringLiteral("add_line"), QJsonObject{{QStringLiteral("first_point_id"), b},
                                                   {QStringLiteral("second_point_id"), c}});
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::addCurvesOfEveryType()
+{
+    const int a = point(QStringLiteral("A")).value(QStringLiteral("id")).toInt();
+    const int b = point(QStringLiteral("B")).value(QStringLiteral("id")).toInt();
+    const int c = point(QStringLiteral("C")).value(QStringLiteral("id")).toInt();
+    const int before = ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt();
+
+    // Handles along the chord make the spline a straight line of the chord length (10).
+    const QJsonObject spline = ok(QStringLiteral("add_curve"),
+                                  QJsonObject{{QStringLiteral("type"), QStringLiteral("spline")},
+                                              {QStringLiteral("start_point_id"), a},
+                                              {QStringLiteral("end_point_id"), b},
+                                              {QStringLiteral("angle1"), QStringLiteral("0")},
+                                              {QStringLiteral("angle2"), QStringLiteral("180")},
+                                              {QStringLiteral("length1"), QStringLiteral("3")},
+                                              {QStringLiteral("length2"), QStringLiteral("3")}});
+    QVERIFY(spline.value(QStringLiteral("id")).toInt() > 0);
+    QVERIFY(isNear(spline.value(QStringLiteral("length")).toDouble(), 10.0));
+
+    const QJsonObject bezier = ok(QStringLiteral("add_curve"),
+                                  QJsonObject{{QStringLiteral("type"), QStringLiteral("cubicBezier")},
+                                              {QStringLiteral("start_point_id"), a},
+                                              {QStringLiteral("control1_point_id"), c},
+                                              {QStringLiteral("control2_point_id"), c},
+                                              {QStringLiteral("end_point_id"), b}});
+    QVERIFY(bezier.value(QStringLiteral("id")).toInt() > 0);
+
+    const QJsonObject path = ok(QStringLiteral("add_curve"),
+                                QJsonObject{{QStringLiteral("type"), QStringLiteral("path")},
+                                            {QStringLiteral("points"), QJsonArray{a, c, b}}});
+    QVERIFY(path.value(QStringLiteral("id")).toInt() > 0);
+    QCOMPARE(path.value(QStringLiteral("points")).toInt(), 3);
+    QVERIFY(isNear(path.value(QStringLiteral("length")).toDouble(), 10.0));
+
+    QCOMPARE(ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt(), before + 3);
+    // Undo removes the curves; redo brings them back (and leaves the redo stack empty for the other tests).
+    ok(QStringLiteral("undo"), QJsonObject{{QStringLiteral("steps"), 3}});
+    QCOMPARE(ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt(), before);
+    ok(QStringLiteral("redo"), QJsonObject{{QStringLiteral("steps"), 3}});
+    QCOMPARE(ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt(), before + 3);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::addArcs()
+{
+    const int a = point(QStringLiteral("A")).value(QStringLiteral("id")).toInt();
+    const int before = ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt();
+
+    // A quarter of a circle with radius 5: 5 * pi / 2.
+    const QJsonObject arc = ok(QStringLiteral("add_arc"),
+                               QJsonObject{{QStringLiteral("center_point_id"), a},
+                                           {QStringLiteral("radius"), QStringLiteral("5")},
+                                           {QStringLiteral("start_angle"), QStringLiteral("0")},
+                                           {QStringLiteral("end_angle"), QStringLiteral("90")}});
+    QVERIFY(isNear(arc.value(QStringLiteral("length")).toDouble(), 5.0 * M_PI / 2.0));
+
+    const QJsonObject ellipse = ok(QStringLiteral("add_elliptical_arc"),
+                                   QJsonObject{{QStringLiteral("center_point_id"), a},
+                                               {QStringLiteral("radius1"), QStringLiteral("6")},
+                                               {QStringLiteral("radius2"), QStringLiteral("3")},
+                                               {QStringLiteral("start_angle"), QStringLiteral("0")},
+                                               {QStringLiteral("end_angle"), QStringLiteral("90")}});
+    QVERIFY(ellipse.value(QStringLiteral("length")).toDouble() > 0.0);
+
+    QCOMPARE(ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt(), before + 2);
+    ok(QStringLiteral("undo"), QJsonObject{{QStringLiteral("steps"), 2}});
+    QCOMPARE(ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt(), before);
+    ok(QStringLiteral("redo"), QJsonObject{{QStringLiteral("steps"), 2}});
+    QCOMPARE(ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt(), before + 2);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::curveToolsRejectBadInput()
+{
+    const int a = point(QStringLiteral("A")).value(QStringLiteral("id")).toInt();
+    const int b = point(QStringLiteral("B")).value(QStringLiteral("id")).toInt();
+    const int before = ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt();
+
+    fails(QStringLiteral("add_curve"), QJsonObject{{QStringLiteral("type"), QStringLiteral("nonsense")}});
+    fails(QStringLiteral("add_curve"), QJsonObject{{QStringLiteral("type"), QStringLiteral("spline")},
+                                                   {QStringLiteral("start_point_id"), a},
+                                                   {QStringLiteral("end_point_id"), a},
+                                                   {QStringLiteral("angle1"), QStringLiteral("0")},
+                                                   {QStringLiteral("angle2"), QStringLiteral("180")},
+                                                   {QStringLiteral("length1"), QStringLiteral("3")},
+                                                   {QStringLiteral("length2"), QStringLiteral("3")}});
+    fails(QStringLiteral("add_curve"), QJsonObject{{QStringLiteral("type"), QStringLiteral("spline")},
+                                                   {QStringLiteral("start_point_id"), a},
+                                                   {QStringLiteral("end_point_id"), b},
+                                                   {QStringLiteral("angle1"), QStringLiteral("0")},
+                                                   {QStringLiteral("angle2"), QStringLiteral("2*(")},
+                                                   {QStringLiteral("length1"), QStringLiteral("3")},
+                                                   {QStringLiteral("length2"), QStringLiteral("3")}});
+    fails(QStringLiteral("add_curve"), QJsonObject{{QStringLiteral("type"), QStringLiteral("path")},
+                                                   {QStringLiteral("points"), QJsonArray{a, b}}});
+    fails(QStringLiteral("add_curve"), QJsonObject{{QStringLiteral("type"), QStringLiteral("path")},
+                                                   {QStringLiteral("points"), QJsonArray{a, b, a}}});
+    fails(QStringLiteral("add_arc"), QJsonObject{{QStringLiteral("center_point_id"), a},
+                                                 {QStringLiteral("radius"), QStringLiteral("0")},
+                                                 {QStringLiteral("start_angle"), QStringLiteral("0")},
+                                                 {QStringLiteral("end_angle"), QStringLiteral("90")}});
+    fails(QStringLiteral("add_arc"), QJsonObject{{QStringLiteral("center_point_id"), 9999},
+                                                 {QStringLiteral("radius"), QStringLiteral("5")},
+                                                 {QStringLiteral("start_angle"), QStringLiteral("0")},
+                                                 {QStringLiteral("end_angle"), QStringLiteral("90")}});
+    fails(QStringLiteral("add_elliptical_arc"), QJsonObject{{QStringLiteral("center_point_id"), a},
+                                                            {QStringLiteral("radius1"), QStringLiteral("5")},
+                                                            {QStringLiteral("radius2"), QStringLiteral("-1")},
+                                                            {QStringLiteral("start_angle"), QStringLiteral("0")},
+                                                            {QStringLiteral("end_angle"), QStringLiteral("90")}});
+    QCOMPARE(ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt(), before);
 }
 
 //---------------------------------------------------------------------------------------------------------------------

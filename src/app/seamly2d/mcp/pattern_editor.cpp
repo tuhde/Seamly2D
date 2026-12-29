@@ -26,6 +26,8 @@
 
 #include "pattern_editor.h"
 
+#include <functional>
+
 #include <QDomElement>
 #include <QDomNamedNodeMap>
 #include <QHash>
@@ -42,6 +44,8 @@
 #include "../../../libs/ifc/ifcdef.h"
 #include "../../../libs/ifc/xml/vabstractpattern.h"
 #include "../../../libs/qmuparser/qmuparsererror.h"
+#include "../../../libs/vgeometry/vabstractcurve.h"
+#include "../../../libs/vgeometry/vcubicbezier.h"
 #include "../../../libs/vgeometry/vpointf.h"
 #include "../../../libs/vpatterndb/calculator.h"
 #include "../../../libs/vpatterndb/vcontainer.h"
@@ -50,6 +54,11 @@
 #include "../../../libs/vpatterndb/variables/vlinelength.h"
 #include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toollinepoint/vtoolalongline.h"
 #include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toollinepoint/vtoolendline.h"
+#include "../../../libs/vtools/tools/drawTools/toolcurve/vtoolarc.h"
+#include "../../../libs/vtools/tools/drawTools/toolcurve/vtoolcubicbezier.h"
+#include "../../../libs/vtools/tools/drawTools/toolcurve/vtoolellipticalarc.h"
+#include "../../../libs/vtools/tools/drawTools/toolcurve/vtoolspline.h"
+#include "../../../libs/vtools/tools/drawTools/toolcurve/vtoolsplinepath.h"
 #include "../../../libs/vtools/tools/drawTools/vtoolline.h"
 #include "../../../libs/vwidgets/vmaingraphicsscene.h"
 
@@ -172,9 +181,10 @@ bool pointArg(const PatternContext &context, const QJsonObject &arguments, const
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-/// Evaluates a formula without ever opening the "fix formula" dialog. Sets `error` when it is invalid.
-bool checkFormula(const QHash<QString, QSharedPointer<VInternalVariable>> &variables, const QString &name,
-                  const QString &formula, QString &error)
+/// Evaluates a formula without ever opening the "fix formula" dialog. Sets `error` when it is invalid, otherwise
+/// `value` to the result.
+bool formulaValue(const QHash<QString, QSharedPointer<VInternalVariable>> &variables, const QString &name,
+                  const QString &formula, double &value, QString &error)
 {
     bool is_valid = false;
     if (formula.isEmpty())
@@ -187,7 +197,7 @@ bool checkFormula(const QHash<QString, QSharedPointer<VInternalVariable>> &varia
         try
         {
             Calculator calculator;
-            const double value = calculator.EvalFormula(&variables, formula);
+            value = calculator.EvalFormula(&variables, formula);
             is_valid = !qIsInf(value) && !qIsNaN(value);
             if (!is_valid)
             {
@@ -200,6 +210,15 @@ bool checkFormula(const QHash<QString, QSharedPointer<VInternalVariable>> &varia
         }
     }
     return is_valid;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Like formulaValue(), for callers that only need to know whether the formula is valid.
+bool checkFormula(const QHash<QString, QSharedPointer<VInternalVariable>> &variables, const QString &name,
+                  const QString &formula, QString &error)
+{
+    double value = 0;
+    return formulaValue(variables, name, formula, value, error);
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -729,6 +748,421 @@ McpToolResult PatternEditor::addLine(const QJsonObject &arguments)
     return result;
 }
 
+namespace
+{
+//---------------------------------------------------------------------------------------------------------------------
+/// Reads an argument that may be given as a number or as a formula string.
+QString formulaArg(const QJsonObject &arguments, const char *key)
+{
+    const QJsonValue value = arguments.value(QLatin1String(key));
+    return value.isDouble() ? QString::number(value.toDouble()) : value.toString().trimmed();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Reports a freshly created curve or arc: id, kind, name and length in the pattern unit.
+QJsonObject curveJson(VContainer *data, quint32 id, const QString &kind)
+{
+    QJsonObject result{{QStringLiteral("id"), static_cast<qint64>(id)}, {QStringLiteral("kind"), kind}};
+    const QSharedPointer<VGObject> object = data->GetGObject(id);
+    if (!object.isNull())
+    {
+        result.insert(QStringLiteral("name"), object->name());
+    }
+    const QSharedPointer<VAbstractCurve> curve = data->GeometricObject<VAbstractCurve>(id);
+    if (!curve.isNull())
+    {
+        result.insert(QStringLiteral("length"), round3(qApp->fromPixel(curve->GetLength())));
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Runs `create` as one undo step. Returns the id of the new object, or NULL_ID with `error` set.
+quint32 createInOneStep(const QString &label, const QString &what, const std::function<quint32()> &create,
+                        QString &error)
+{
+    quint32 new_id = NULL_ID;
+    QUndoStack *stack = qApp->getUndoStack();
+    stack->beginMacro(label);
+    try
+    {
+        new_id = create();
+    }
+    catch (const VException &exception)
+    {
+        error = QStringLiteral("Could not create the %1: %2").arg(what, exception.ErrorMessage());
+    }
+    stack->endMacro();
+    if (new_id == NULL_ID && error.isEmpty())
+    {
+        error = QStringLiteral("The %1 could not be created.").arg(what);
+    }
+    return new_id;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The answer of a tool that added a curve or an arc.
+McpToolResult curveResult(const PatternContext &context, quint32 new_id, const QString &kind, const QString &what,
+                          const QString &error, const QJsonObject &extra = QJsonObject())
+{
+    McpToolResult result;
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else
+    {
+        QJsonObject details = curveJson(context.data, new_id, kind);
+        for (auto it = extra.constBegin(); it != extra.constEnd(); ++it)
+        {
+            details.insert(it.key(), it.value());
+        }
+        result = McpToolResult::ok(QStringLiteral("Added %1 %2 (id %3, length %4 %5). Undo removes it.")
+                                       .arg(what, details.value(QStringLiteral("name")).toString())
+                                       .arg(new_id).arg(details.value(QStringLiteral("length")).toDouble())
+                                       .arg(UnitsToStr(qApp->patternUnit())),
+                                   details);
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Handle length of a path curve: the given formula (checked, not negative) or a third of the distance to the
+/// neighbour.
+QString handleFormula(const QHash<QString, QSharedPointer<VInternalVariable>> &variables, const QString &name,
+                      const QString &given, double fallback, QString &error)
+{
+    QString formula = given;
+    double value = 0;
+    if (formula.isEmpty())
+    {
+        formula = QString::number(fallback, 'f', 3);
+    }
+    else if (formulaValue(variables, name, formula, value, error) && value < 0)
+    {
+        error = QStringLiteral("%1 must not be negative.").arg(name);
+    }
+    return formula;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Arguments of an `add_curve` call of type "path", checked by `parsePathRequest`.
+struct PathRequest
+{
+    QVector<quint32> ids;
+    QVector<QString> angle1;
+    QVector<QString> angle2;
+    QVector<QString> length1;
+    QVector<QString> length2;
+    QString error;
+};
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Reads the points of a path curve and fills in smooth tangent directions and handle lengths where the caller gave
+/// none. angle1/angle2 are the directions of the incoming/outgoing handle seen from the point; length1/length2 the
+/// handle lengths.
+PathRequest parsePathRequest(const PatternContext &context, const QJsonObject &arguments)
+{
+    PathRequest request;
+    const QJsonArray entries = arguments.value(QStringLiteral("points")).toArray();
+    const int count = entries.size();
+    if (!arguments.value(QStringLiteral("points")).isArray() || count < 3)
+    {
+        request.error = QStringLiteral("'points' must be an array with at least 3 entries, in the order the curve "
+                                       "runs: point ids, or {\"point_id\":..., \"angle\":..., \"length_in\":..., "
+                                       "\"length_out\":...} (use type spline for two points).");
+    }
+
+    QVector<QPointF> positions;
+    QSet<quint32> seen;
+    for (int i = 0; i < count && request.error.isEmpty(); ++i)
+    {
+        const QJsonValue entry = entries.at(i);
+        const QJsonObject item = entry.isObject() ? entry.toObject()
+                                                  : QJsonObject{{QStringLiteral("point_id"), entry}};
+        quint32 id = NULL_ID;
+        QString error;
+        if (!pointArg(context, item, "point_id", id, error))
+        {
+            request.error = QStringLiteral("points[%1]: %2").arg(i).arg(error);
+        }
+        else if (seen.contains(id))
+        {
+            request.error = QStringLiteral("points[%1]: point %2 appears twice.").arg(i).arg(id);
+        }
+        else
+        {
+            seen.insert(id);
+            request.ids << id;
+            positions << static_cast<QPointF>(*context.data->GeometricObject<VPointF>(id));
+        }
+    }
+
+    const QHash<QString, QSharedPointer<VInternalVariable>> variables = *context.data->DataVariables();
+    for (int i = 0; i < count && request.error.isEmpty(); ++i)
+    {
+        const QJsonObject item = entries.at(i).isObject() ? entries.at(i).toObject() : QJsonObject();
+        const QPointF previous = positions.at(qMax(0, i - 1));
+        const QPointF next = positions.at(qMin(count - 1, i + 1));
+        const double to_previous = qApp->fromPixel(QLineF(positions.at(i), previous).length());
+        const double to_next = qApp->fromPixel(QLineF(positions.at(i), next).length());
+
+        QString direction = formulaArg(item, "angle");
+        const bool has_angle = !direction.isEmpty();
+        double direction_value = QLineF(previous, next).angle();   // along the chord, previous to next point
+        if (!has_angle)
+        {
+            direction = QString::number(direction_value, 'f', 3);
+        }
+        else
+        {
+            formulaValue(variables, QStringLiteral("points[%1].angle").arg(i), direction, direction_value,
+                         request.error);
+        }
+        const QString length_in = handleFormula(variables, QStringLiteral("points[%1].length_in").arg(i),
+                                                formulaArg(item, "length_in"), to_previous / 3.0, request.error);
+        const QString length_out = handleFormula(variables, QStringLiteral("points[%1].length_out").arg(i),
+                                                 formulaArg(item, "length_out"), to_next / 3.0, request.error);
+        request.angle2 << direction;   // outgoing handle: along the direction of travel
+        request.angle1 << (has_angle ? QStringLiteral("(%1)+180").arg(direction)   // incoming: the opposite way
+                                     : QString::number(std::fmod(direction_value + 180.0, 360.0), 'f', 3));
+        request.length1 << length_in;
+        request.length2 << length_out;
+    }
+    return request;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult addPathCurve(const PatternContext &context, const QJsonObject &arguments)
+{
+    const PathRequest request = parsePathRequest(context, arguments);
+    QString error = request.error;
+    quint32 new_id = NULL_ID;
+    if (error.isEmpty())
+    {
+        new_id = createInOneStep(QObject::tr("MCP: add curve"), QStringLiteral("curve"),
+                                 [&]()
+                                 {
+                                     QVector<QString> angle1 = request.angle1;   // taken by non-const reference
+                                     QVector<QString> angle2 = request.angle2;
+                                     QVector<QString> length1 = request.length1;
+                                     QVector<QString> length2 = request.length2;
+                                     VToolSplinePath *tool = VToolSplinePath::Create(
+                                         0, request.ids, angle1, angle2, length1, length2, ColorBlack,
+                                         LineTypeSolidLine, DefaultLineWeight, 0, context.scene, context.doc,
+                                         context.data, Document::FullParse, Source::FromGui);
+                                     return tool != nullptr ? tool->getId() : NULL_ID;
+                                 },
+                                 error);
+    }
+    return curveResult(context, new_id, QStringLiteral("path"), QStringLiteral("curve"), error,
+                       QJsonObject{{QStringLiteral("points"), static_cast<int>(request.ids.size())}});
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult addSplineCurve(const PatternContext &context, const QJsonObject &arguments)
+{
+    QString error;
+    quint32 start = NULL_ID;
+    quint32 end = NULL_ID;
+    QString angle1 = stringArg(arguments, "angle1");   // the tool takes the formulas by non-const reference
+    QString angle2 = stringArg(arguments, "angle2");
+    QString length1 = stringArg(arguments, "length1");
+    QString length2 = stringArg(arguments, "length2");
+    const QHash<QString, QSharedPointer<VInternalVariable>> variables = *context.data->DataVariables();
+    if (pointArg(context, arguments, "start_point_id", start, error)
+        && pointArg(context, arguments, "end_point_id", end, error)
+        && checkFormula(variables, QStringLiteral("angle1"), angle1, error)
+        && checkFormula(variables, QStringLiteral("angle2"), angle2, error)
+        && checkFormula(variables, QStringLiteral("length1"), length1, error)
+        && checkFormula(variables, QStringLiteral("length2"), length2, error) && start == end)
+    {
+        error = QStringLiteral("'start_point_id' and 'end_point_id' must differ.");
+    }
+
+    quint32 new_id = NULL_ID;
+    if (error.isEmpty())
+    {
+        new_id = createInOneStep(QObject::tr("MCP: add curve"), QStringLiteral("curve"),
+                                 [&]()
+                                 {
+                                     VToolSpline *tool = VToolSpline::Create(
+                                         0, start, end, angle1, angle2, length1, length2, 0, ColorBlack,
+                                         LineTypeSolidLine, DefaultLineWeight, context.scene, context.doc,
+                                         context.data, Document::FullParse, Source::FromGui);
+                                     return tool != nullptr ? tool->getId() : NULL_ID;
+                                 },
+                                 error);
+    }
+    return curveResult(context, new_id, QStringLiteral("spline"), QStringLiteral("curve"), error);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult addBezierCurve(const PatternContext &context, const QJsonObject &arguments)
+{
+    QString error;
+    quint32 start = NULL_ID;
+    quint32 control1 = NULL_ID;
+    quint32 control2 = NULL_ID;
+    quint32 end = NULL_ID;
+    if (pointArg(context, arguments, "start_point_id", start, error)
+        && pointArg(context, arguments, "control1_point_id", control1, error)
+        && pointArg(context, arguments, "control2_point_id", control2, error)
+        && pointArg(context, arguments, "end_point_id", end, error) && start == end)
+    {
+        error = QStringLiteral("'start_point_id' and 'end_point_id' must differ.");
+    }
+
+    quint32 new_id = NULL_ID;
+    if (error.isEmpty())
+    {
+        new_id = createInOneStep(QObject::tr("MCP: add curve"), QStringLiteral("curve"),
+                                 [&]()
+                                 {
+                                     VCubicBezier *bezier = new VCubicBezier(
+                                         *context.data->GeometricObject<VPointF>(start),
+                                         *context.data->GeometricObject<VPointF>(control1),
+                                         *context.data->GeometricObject<VPointF>(control2),
+                                         *context.data->GeometricObject<VPointF>(end));
+                                     bezier->setLineColor(ColorBlack);
+                                     bezier->SetPenStyle(LineTypeSolidLine);
+                                     bezier->setLineWeight(DefaultLineWeight);
+                                     VToolCubicBezier *tool = VToolCubicBezier::Create(
+                                         0, bezier, false, 0, QString(), context.scene, context.doc, context.data,
+                                         Document::FullParse, Source::FromGui);
+                                     return tool != nullptr ? tool->getId() : NULL_ID;
+                                 },
+                                 error);
+    }
+    return curveResult(context, new_id, VToolCubicBezier::ToolType, QStringLiteral("curve"), error);
+}
+} // namespace
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::addCurve(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    const PatternContext context = currentContext(true);
+    // "spline" is the name used in the tool description; Seamly2D stores it as "simpleInteractive".
+    QString type = stringArg(arguments, "type");
+    if (type == VToolSpline::ToolType)
+    {
+        type = QStringLiteral("spline");
+    }
+    if (!context.isValid())
+    {
+        result = McpToolResult::error(context.error);
+    }
+    else if (type == QLatin1String("spline"))
+    {
+        result = addSplineCurve(context, arguments);
+    }
+    else if (type == VToolCubicBezier::ToolType)
+    {
+        result = addBezierCurve(context, arguments);
+    }
+    else if (type == QLatin1String("path"))
+    {
+        result = addPathCurve(context, arguments);
+    }
+    else
+    {
+        result = McpToolResult::error(QStringLiteral("Unsupported curve type \"%1\". Supported: spline, %2, path.")
+                                          .arg(type, VToolCubicBezier::ToolType));
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::addArc(const QJsonObject &arguments)
+{
+    const PatternContext context = currentContext(true);
+    QString error = context.error;
+    quint32 center = NULL_ID;
+    QString radius = stringArg(arguments, "radius");
+    QString start_angle = stringArg(arguments, "start_angle");
+    QString end_angle = stringArg(arguments, "end_angle");
+    double radius_value = 0;
+    double ignored = 0;
+    if (error.isEmpty() && pointArg(context, arguments, "center_point_id", center, error))
+    {
+        const QHash<QString, QSharedPointer<VInternalVariable>> variables = *context.data->DataVariables();
+        if (formulaValue(variables, QStringLiteral("radius"), radius, radius_value, error)
+            && formulaValue(variables, QStringLiteral("start_angle"), start_angle, ignored, error)
+            && formulaValue(variables, QStringLiteral("end_angle"), end_angle, ignored, error)
+            && radius_value <= 0)
+        {
+            error = QStringLiteral("'radius' must be greater than 0 (it is %1).").arg(radius_value);
+        }
+    }
+
+    quint32 new_id = NULL_ID;
+    if (error.isEmpty())
+    {
+        new_id = createInOneStep(QObject::tr("MCP: add arc"), QStringLiteral("arc"),
+                                 [&]()
+                                 {
+                                     VToolArc *tool = VToolArc::Create(
+                                         0, center, radius, start_angle, end_angle, ColorBlack, LineTypeSolidLine,
+                                         DefaultLineWeight, context.scene, context.doc, context.data,
+                                         Document::FullParse, Source::FromGui);
+                                     return tool != nullptr ? tool->getId() : NULL_ID;
+                                 },
+                                 error);
+    }
+    return curveResult(context, new_id, QStringLiteral("arc"), QStringLiteral("arc"), error);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::addEllipticalArc(const QJsonObject &arguments)
+{
+    const PatternContext context = currentContext(true);
+    QString error = context.error;
+    quint32 center = NULL_ID;
+    QString radius1 = stringArg(arguments, "radius1");
+    QString radius2 = stringArg(arguments, "radius2");
+    QString start_angle = stringArg(arguments, "start_angle");
+    QString end_angle = stringArg(arguments, "end_angle");
+    QString rotation = stringArg(arguments, "rotation_angle");
+    if (rotation.isEmpty())
+    {
+        rotation = QStringLiteral("0");
+    }
+    double value1 = 0;
+    double value2 = 0;
+    double ignored = 0;
+    if (error.isEmpty() && pointArg(context, arguments, "center_point_id", center, error))
+    {
+        const QHash<QString, QSharedPointer<VInternalVariable>> variables = *context.data->DataVariables();
+        if (formulaValue(variables, QStringLiteral("radius1"), radius1, value1, error)
+            && formulaValue(variables, QStringLiteral("radius2"), radius2, value2, error)
+            && formulaValue(variables, QStringLiteral("start_angle"), start_angle, ignored, error)
+            && formulaValue(variables, QStringLiteral("end_angle"), end_angle, ignored, error)
+            && formulaValue(variables, QStringLiteral("rotation_angle"), rotation, ignored, error)
+            && (value1 <= 0 || value2 <= 0))
+        {
+            error = QStringLiteral("'radius1' and 'radius2' must be greater than 0 (they are %1 and %2).")
+                        .arg(value1).arg(value2);
+        }
+    }
+
+    quint32 new_id = NULL_ID;
+    if (error.isEmpty())
+    {
+        new_id = createInOneStep(QObject::tr("MCP: add elliptical arc"), QStringLiteral("elliptical arc"),
+                                 [&]()
+                                 {
+                                     VToolEllipticalArc *tool = VToolEllipticalArc::Create(
+                                         0, center, radius1, radius2, start_angle, end_angle, rotation, ColorBlack,
+                                         LineTypeSolidLine, DefaultLineWeight, context.scene, context.doc,
+                                         context.data, Document::FullParse, Source::FromGui);
+                                     return tool != nullptr ? tool->getId() : NULL_ID;
+                                 },
+                                 error);
+    }
+    return curveResult(context, new_id, QStringLiteral("ellipticalArc"), QStringLiteral("elliptical arc"), error);
+}
+
 //---------------------------------------------------------------------------------------------------------------------
 McpToolResult PatternEditor::undoRedo(const QJsonObject &arguments, bool undo)
 {
@@ -852,6 +1286,108 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
                     {QStringLiteral("required"), QJsonArray{QStringLiteral("first_point_id"),
                                                             QStringLiteral("second_point_id")}}},
         [](const QJsonObject &arguments) { return PatternEditor::addLine(arguments); }));
+
+    QJsonObject curve_properties;
+    curve_properties.insert(QStringLiteral("type"),
+                            QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                        {QStringLiteral("enum"), QJsonArray{QStringLiteral("spline"),
+                                                                            VToolCubicBezier::ToolType,
+                                                                            QStringLiteral("path")}},
+                                        {QStringLiteral("description"), QStringLiteral("Kind of curve.")}});
+    curve_properties.insert(QStringLiteral("start_point_id"), idProperty(QStringLiteral("Id of the start point.")));
+    curve_properties.insert(QStringLiteral("end_point_id"), idProperty(QStringLiteral("Id of the end point.")));
+    curve_properties.insert(QStringLiteral("control1_point_id"),
+                            idProperty(QStringLiteral("cubicBezier: id of the first control point.")));
+    curve_properties.insert(QStringLiteral("control2_point_id"),
+                            idProperty(QStringLiteral("cubicBezier: id of the second control point.")));
+    curve_properties.insert(
+        QStringLiteral("points"),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                    {QStringLiteral("minItems"), 3},
+                    {QStringLiteral("items"),
+                     QJsonObject{{QStringLiteral("oneOf"),
+                                  QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}},
+                                             QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}}}}}},
+                    {QStringLiteral("description"),
+                     QStringLiteral("path: the point ids in the order the curve runs; an entry may be an object "
+                                    "with point_id, angle, length_in, length_out.")}});
+    curve_properties.insert(QStringLiteral("angle1"),
+                            stringProperty(QStringLiteral("spline: leaving direction at the start, degrees.")));
+    curve_properties.insert(QStringLiteral("angle2"),
+                            stringProperty(QStringLiteral("spline: direction from the end point towards its control "
+                                                          "handle, degrees (= arrival direction + 180).")));
+    curve_properties.insert(QStringLiteral("length1"),
+                            stringProperty(QStringLiteral("spline: handle length at the start (number or "
+                                                          "formula).")));
+    curve_properties.insert(QStringLiteral("length2"),
+                            stringProperty(QStringLiteral("spline: handle length at the end (number or formula).")));
+    registry.registerTool(editingTool(
+        QStringLiteral("add_curve"),
+        QStringLiteral("Draws a curve between existing points of the active draft block; it is one undo step. The "
+                       "result contains the curve's id, name and length. Types:\n"
+                       "- spline: a smooth curve from 'start_point_id' to 'end_point_id'. 'angle1' is the direction "
+                       "in degrees in which the curve leaves the start point and 'angle2' the direction from the "
+                       "end point towards its control handle, i.e. the direction of travel on arrival turned by 180 "
+                       "degrees (a curve that arrives heading right has angle2 = 180). Same as in Seamly2D's own "
+                       "dialog. Angles: 0 = right, 90 = up, 180 = left, 270 = down on the screen. 'length1' and "
+                       "'length2' (pattern unit, formulas allowed) are the lengths of the control handles at start "
+                       "and end: longer handles make a rounder curve.\n"
+                       "- cubicBezier: a Bezier curve through 'start_point_id' and 'end_point_id' that is pulled "
+                       "towards the control points 'control1_point_id' (at the start) and 'control2_point_id' (at "
+                       "the end), which must be existing points.\n"
+                       "- path: one smooth curve through three or more existing points in the order given "
+                       "('points'): armholes, necklines, hip curves. Without further input the curve runs smoothly "
+                       "through the points (the direction at each point follows its neighbours, handles are a third "
+                       "of the distance to the neighbour). To shape it, an entry can be {\"point_id\":..., "
+                       "\"angle\": direction of travel at that point in degrees, \"length_in\" / \"length_out\": "
+                       "handle lengths before / after the point (pattern unit, formulas allowed)}; a longer handle "
+                       "makes the curve fuller there. The ends use only the handle that points into the curve.\n"
+                       "Errors leave the pattern unchanged."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"), curve_properties},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("type")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::addCurve(arguments); }));
+
+    QJsonObject arc_properties;
+    arc_properties.insert(QStringLiteral("center_point_id"), idProperty(QStringLiteral("Id of the center point.")));
+    arc_properties.insert(QStringLiteral("radius"), stringProperty(QStringLiteral("Radius, number or formula.")));
+    arc_properties.insert(QStringLiteral("start_angle"), stringProperty(QStringLiteral("Start angle in degrees.")));
+    arc_properties.insert(QStringLiteral("end_angle"), stringProperty(QStringLiteral("End angle in degrees.")));
+    registry.registerTool(editingTool(
+        QStringLiteral("add_arc"),
+        QStringLiteral("Draws a circular arc around an existing point; it is one undo step. The arc runs "
+                       "counter-clockwise (as seen on the screen) from 'start_angle' to 'end_angle' (degrees, 0 = "
+                       "right, 90 = up) at distance 'radius' (pattern unit, formula allowed, greater than 0) from "
+                       "the center point. The result contains the arc's id, name and length."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"), arc_properties},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("center_point_id"),
+                                                            QStringLiteral("radius"), QStringLiteral("start_angle"),
+                                                            QStringLiteral("end_angle")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::addArc(arguments); }));
+
+    QJsonObject ellipse_properties = arc_properties;
+    ellipse_properties.remove(QStringLiteral("radius"));
+    ellipse_properties.insert(QStringLiteral("radius1"),
+                              stringProperty(QStringLiteral("First half axis, number or formula.")));
+    ellipse_properties.insert(QStringLiteral("radius2"),
+                              stringProperty(QStringLiteral("Second half axis, number or formula.")));
+    ellipse_properties.insert(QStringLiteral("rotation_angle"),
+                              stringProperty(QStringLiteral("Rotation of the ellipse in degrees (default 0).")));
+    registry.registerTool(editingTool(
+        QStringLiteral("add_elliptical_arc"),
+        QStringLiteral("Draws an elliptical arc around an existing point; it is one undo step. 'radius1' and "
+                       "'radius2' are the two half axes (pattern unit, formulas allowed, greater than 0). The arc "
+                       "runs counter-clockwise from 'start_angle' to 'end_angle' (degrees on the ellipse, 0 = along "
+                       "the first axis); 'rotation_angle' (default 0) turns the whole ellipse (0 = first axis "
+                       "points right, 90 = up)."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"), ellipse_properties},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("center_point_id"),
+                                                            QStringLiteral("radius1"), QStringLiteral("radius2"),
+                                                            QStringLiteral("start_angle"),
+                                                            QStringLiteral("end_angle")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::addEllipticalArc(arguments); }));
 
     const QJsonObject steps_schema{
         {QStringLiteral("type"), QStringLiteral("object")},

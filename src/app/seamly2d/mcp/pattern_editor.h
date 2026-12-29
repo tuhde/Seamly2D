@@ -57,6 +57,15 @@ public:
     /// Tool `add_line`: draws a line between two existing points as one undo step.
     static McpToolResult addLine(const QJsonObject &arguments);
 
+    /// Tool `add_curve`: draws a spline, a cubic Bezier or a smooth path through several points as one undo step.
+    static McpToolResult addCurve(const QJsonObject &arguments);
+
+    /// Tool `add_arc`: draws a circular arc around an existing point as one undo step.
+    static McpToolResult addArc(const QJsonObject &arguments);
+
+    /// Tool `add_elliptical_arc`: draws an elliptical arc around an existing point as one undo step.
+    static McpToolResult addEllipticalArc(const QJsonObject &arguments);
+
     /// Tools `undo` and `redo`: steps on the application's undo stack.
     static McpToolResult undoRedo(const QJsonObject &arguments, bool undo);
 };

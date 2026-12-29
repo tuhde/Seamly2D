@@ -53,6 +53,9 @@ private slots:
     void addAlongLinePoint();
     void addPointRejectsBadInput();
     void addLineDrawsOnce();
+    void addCurvesOfEveryType();
+    void addArcs();
+    void curveToolsRejectBadInput();
     void undoAndRedoStepThroughTheStack();
 
 private:
