@@ -2124,7 +2124,7 @@ McpToolResult PatternEditor::deleteObject(const QJsonObject &arguments)
 namespace
 {
 /// What kind of value an editable attribute holds.
-enum class AttrKind { Text, Formula, Reference };
+enum class AttrKind { Text, Formula, Number, Reference, CurveReference, Direction };
 
 /// One argument of `update_object`: the tool argument, the attribute it sets in the pattern file and its kind.
 struct EditableAttr
@@ -2138,23 +2138,72 @@ struct EditableAttr
 /// The attributes that `update_object` may change, per element type (point type or "line").
 QVector<EditableAttr> editableAttributes(const QDomElement &element)
 {
-    QVector<EditableAttr> attributes;
+    using Attrs = QVector<EditableAttr>;
+    static const AttrKind text = AttrKind::Text;
+    static const AttrKind formula = AttrKind::Formula;
+    static const AttrKind number = AttrKind::Number;
+    static const AttrKind point = AttrKind::Reference;
+    static const AttrKind curve = AttrKind::CurveReference;
+    const EditableAttr name{"name", "name", text};
+    static const QMap<QString, Attrs> point_attributes{
+        {VToolEndLine::ToolType, {{"length", "length", formula}, {"angle", "angle", formula},
+                                  {"base_point_id", "basePoint", point}}},
+        {VToolAlongLine::ToolType, {{"length", "length", formula}, {"base_point_id", "firstPoint", point},
+                                    {"second_point_id", "secondPoint", point}}},
+        {VToolNormal::ToolType, {{"length", "length", formula}, {"angle", "angle", number},
+                                 {"base_point_id", "firstPoint", point}, {"second_point_id", "secondPoint", point}}},
+        {VToolBisector::ToolType, {{"length", "length", formula}, {"first_point_id", "firstPoint", point},
+                                   {"vertex_point_id", "secondPoint", point},
+                                   {"third_point_id", "thirdPoint", point}}},
+        {VToolLineIntersect::ToolType, {{"line1_point1_id", "p1Line1", point}, {"line1_point2_id", "p2Line1", point},
+                                        {"line2_point1_id", "p1Line2", point},
+                                        {"line2_point2_id", "p2Line2", point}}},
+        {QStringLiteral("height"), {{"base_point_id", "basePoint", point}, {"line_point1_id", "p1Line", point},
+                                    {"line_point2_id", "p2Line", point}}},
+        {QStringLiteral("lineIntersectAxis"), {{"angle", "angle", formula}, {"base_point_id", "basePoint", point},
+                                               {"first_point_id", "p1Line", point},
+                                               {"second_point_id", "p2Line", point}}},
+        {QStringLiteral("curveIntersectAxis"), {{"angle", "angle", formula}, {"base_point_id", "basePoint", point},
+                                                {"curve_id", "curve", curve}}},
+        {QStringLiteral("cutSpline"), {{"length", "length", formula}, {"from", "direction", AttrKind::Direction},
+                                       {"curve_id", "spline", curve}}},
+        {QStringLiteral("cutSplinePath"), {{"length", "length", formula}, {"from", "direction", AttrKind::Direction},
+                                           {"curve_id", "splinePath", curve}}},
+        {QStringLiteral("cutArc"), {{"length", "length", formula}, {"from", "direction", AttrKind::Direction},
+                                    {"curve_id", "arc", curve}}},
+        {QStringLiteral("shoulder"), {{"length", "length", formula}, {"line_point1_id", "p1Line", point},
+                                      {"line_point2_id", "p2Line", point}, {"shoulder_point_id", "pShoulder", point}}},
+        {QStringLiteral("triangle"), {{"axis_point1_id", "axisP1", point}, {"axis_point2_id", "axisP2", point},
+                                      {"first_point_id", "firstPoint", point},
+                                      {"second_point_id", "secondPoint", point}}},
+        {QStringLiteral("intersectXY"), {{"x_from_point_id", "firstPoint", point},
+                                         {"y_from_point_id", "secondPoint", point}}},
+        {QStringLiteral("pointOfIntersectionCircles"), {{"center1_point_id", "c1Center", point},
+                                                        {"center2_point_id", "c2Center", point},
+                                                        {"radius1", "c1Radius", formula},
+                                                        {"radius2", "c2Radius", formula}}},
+        {QStringLiteral("pointOfContact"), {{"center_point_id", "center", point}, {"radius", "radius", formula},
+                                            {"line_point1_id", "firstPoint", point},
+                                            {"line_point2_id", "secondPoint", point}}},
+        {QStringLiteral("pointFromCircleAndTangent"), {{"center_point_id", "cCenter", point},
+                                                       {"tangent_point_id", "tangent", point},
+                                                       {"radius", "cRadius", formula}}},
+        {QStringLiteral("pointOfIntersectionArcs"), {{"first_arc_id", "firstArc", curve},
+                                                     {"second_arc_id", "secondArc", curve}}},
+        {QStringLiteral("pointFromArcAndTangent"), {{"arc_id", "arc", curve}, {"tangent_point_id", "tangent", point}}},
+        {QStringLiteral("pointOfIntersectionCurves"), {{"first_curve_id", "curve1", curve},
+                                                       {"second_curve_id", "curve2", curve}}},
+        {QStringLiteral("single"), {{"x", "x", number}, {"y", "y", number}}}};
     const QString type = element.attribute(AttrType);
+    Attrs attributes;
     if (element.tagName() == QLatin1String("line"))
     {
-        attributes = {{"first_point_id", "firstPoint", AttrKind::Reference},
-                      {"second_point_id", "secondPoint", AttrKind::Reference}};
+        attributes = {{"first_point_id", "firstPoint", point}, {"second_point_id", "secondPoint", point}};
     }
-    else if (element.tagName() == QLatin1String("point") && type == VToolEndLine::ToolType)
+    else if (element.tagName() == QLatin1String("point") && point_attributes.contains(type))
     {
-        attributes = {{"name", "name", AttrKind::Text}, {"length", "length", AttrKind::Formula},
-                      {"angle", "angle", AttrKind::Formula}, {"base_point_id", "basePoint", AttrKind::Reference}};
-    }
-    else if (element.tagName() == QLatin1String("point") && type == VToolAlongLine::ToolType)
-    {
-        attributes = {{"name", "name", AttrKind::Text}, {"length", "length", AttrKind::Formula},
-                      {"base_point_id", "firstPoint", AttrKind::Reference},
-                      {"second_point_id", "secondPoint", AttrKind::Reference}};
+        attributes = point_attributes.value(type);
+        attributes.prepend(name);
     }
     return attributes;
 }
@@ -2260,12 +2309,14 @@ void checkNewReference(const PatternContext &context, const QDomElement &calcula
 
 //---------------------------------------------------------------------------------------------------------------------
 /// Checks a new formula and stores it in `changes`. In the length of an alongLine point "CurrentLength" is valid, for
-/// the points the point will have after the change.
+/// the points the point will have after the change. A number attribute (x, y, the extra angle of a normal) is stored
+/// as a plain number.
 void checkNewFormula(const PatternContext &context, const QDomElement &old_element, const EditableAttr &attribute,
                      const QJsonObject &arguments, QMap<QString, QString> &changes, QString &error)
 {
     const QString formula = formulaArg(arguments, attribute.argument);
     QHash<QString, QSharedPointer<VInternalVariable>> scope = *context.data->DataVariables();
+    double value = 0;
     if (old_element.attribute(AttrType) == VToolAlongLine::ToolType)
     {
         const quint32 first = arguments.contains(QStringLiteral("base_point_id"))
@@ -2288,10 +2339,336 @@ void checkNewFormula(const PatternContext &context, const QDomElement &old_eleme
             // Reported by the reference checks of the same call.
         }
     }
-    if (checkFormula(scope, QLatin1String(attribute.argument), formula, error))
+    if (formulaValue(scope, QLatin1String(attribute.argument), formula, value, error))
     {
-        changes.insert(QLatin1String(attribute.attribute), formula);
+        changes.insert(QLatin1String(attribute.attribute),
+                       attribute.kind == AttrKind::Number ? QString::number(value, 'g', 12) : formula);
     }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Checks a reference to a curve or arc and stores it in `changes`; like points, it must come before the object.
+void checkNewCurveReference(const PatternContext &context, const QDomElement &calculation, quint32 id,
+                            const EditableAttr &attribute, const QJsonObject &arguments,
+                            QMap<QString, QString> &changes, QString &error)
+{
+    const QJsonValue value = arguments.value(QLatin1String(attribute.argument));
+    const quint32 reference = value.isDouble() ? static_cast<quint32>(value.toDouble()) : NULL_ID;
+    const int position = elementIndex(calculation, reference);
+    if (curveOf(context, reference).isNull() || position < 0)
+    {
+        error = QStringLiteral("'%1' must be the id of a curve or arc of the active draft block.")
+                    .arg(QLatin1String(attribute.argument));
+    }
+    else if (position >= elementIndex(calculation, id))
+    {
+        error = QStringLiteral("'%1' = %2 comes after object %3; an object can only refer to earlier objects.")
+                    .arg(QLatin1String(attribute.argument)).arg(reference).arg(id);
+    }
+    else
+    {
+        changes.insert(QLatin1String(attribute.attribute), QString::number(reference));
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Checks "from" of a cutCurve point ("start" or "end") and stores the direction in `changes`.
+void checkNewDirection(const EditableAttr &attribute, const QJsonObject &arguments, QMap<QString, QString> &changes,
+                       QString &error)
+{
+    const QString from = arguments.value(QLatin1String(attribute.argument)).toString().trimmed().toLower();
+    if (from != QLatin1String("start") && from != QLatin1String("end"))
+    {
+        error = QStringLiteral("'from' must be \"start\" or \"end\".");
+    }
+    else
+    {
+        changes.insert(QLatin1String(attribute.attribute),
+                       from == QLatin1String("start") ? QStringLiteral("forward") : QStringLiteral("backward"));
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The object as it will be after a change: the old attributes with the changed ones on top.
+struct ChangedObject
+{
+    const PatternContext                                 &context;
+    const QDomElement                                    &element;
+    const QMap<QString, QString>                         &changes;
+    QHash<QString, QSharedPointer<VInternalVariable>>     variables;
+
+    QString merged(const char *attribute) const
+    {
+        return changes.value(QLatin1String(attribute), element.attribute(QLatin1String(attribute)));
+    }
+    quint32 id(const char *attribute) const { return merged(attribute).toUInt(); }
+    QPointF position(const char *attribute) const { return positionOf(context, id(attribute)); }
+    /// The value of the formula in `attribute`; sets `problem` when it is wrong.
+    double value(const char *attribute, QString &problem) const
+    {
+        double result = 0;
+        formulaValue(variables, QLatin1String(attribute), merged(attribute), result, problem);
+        return result;
+    }
+    CrossCirclesPoint crossing() const
+    {
+        return static_cast<CrossCirclesPoint>(element.attribute(QStringLiteral("crossPoint")).toInt());
+    }
+};
+
+//---------------------------------------------------------------------------------------------------------------------
+QString checkLineIntersect(const ChangedObject &object)
+{
+    QPointF ignored;
+    const bool parallel = QLineF(object.position("p1Line1"), object.position("p2Line1"))
+                              .intersects(QLineF(object.position("p1Line2"), object.position("p2Line2")), &ignored)
+                          == QLineF::NoIntersection;
+    return parallel ? QStringLiteral("The two lines would be parallel (or a line would have no length).")
+                    : QString();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QString checkLineIntersectAxis(const ChangedObject &object)
+{
+    QString problem;
+    const double angle = object.value("angle", problem);
+    QLineF axis(object.position("basePoint"), object.position("basePoint") + QPointF(100, 0));
+    axis.setAngle(angle);
+    if (problem.isEmpty()
+        && VToolLineIntersectAxis::FindPoint(axis, QLineF(object.position("p1Line"),
+                                                          object.position("p2Line"))).isNull())
+    {
+        problem = QStringLiteral("The axis would not cross the line (they are parallel).");
+    }
+    return problem;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QString checkCurveIntersectAxis(const ChangedObject &object)
+{
+    QString problem;
+    const double angle = object.value("angle", problem);
+    const QSharedPointer<VAbstractCurve> curve = curveOf(object.context, object.id("curve"));
+    QPointF crossing;
+    if (problem.isEmpty()
+        && (curve.isNull() || !VToolCurveIntersectAxis::FindPoint(object.position("basePoint"), angle, curve,
+                                                                  &crossing)))
+    {
+        problem = QStringLiteral("The axis would not cross the curve.");
+    }
+    return problem;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QString checkCut(const ChangedObject &object)
+{
+    static const char *curve_attributes[] = {"arc", "splinePath", "spline"};
+    quint32 curve_id = NULL_ID;
+    for (const char *attribute : curve_attributes)
+    {
+        curve_id = object.element.hasAttribute(QLatin1String(attribute)) ? object.id(attribute) : curve_id;
+    }
+    QString problem;
+    const QSharedPointer<VAbstractCurve> curve = curveOf(object.context, curve_id);
+    const double length = object.value("length", problem);
+    const double curve_length = curve.isNull() ? 0 : qApp->fromPixel(curve->GetLength());
+    if (problem.isEmpty() && (curve.isNull() || length <= 0.01 || length >= curve_length - 0.01))
+    {
+        problem = QStringLiteral("The cut length would not lie between 0 and the length of the curve (%1 %2).")
+                      .arg(curve_length, 0, 'f', 3).arg(UnitsToStr(qApp->patternUnit()));
+    }
+    return problem;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QString checkTriangleObject(const ChangedObject &object)
+{
+    PointRequest request;
+    request.base_id = object.id("axisP1");
+    request.second_id = object.id("axisP2");
+    request.third_id = object.id("firstPoint");
+    request.fourth_id = object.id("secondPoint");
+    QString problem;
+    if (request.base_id == request.second_id || request.third_id == request.fourth_id)
+    {
+        problem = QStringLiteral("There would be no such triangle (a line has no length).");
+    }
+    else
+    {
+        checkTriangle(object.context, request, problem);
+        problem = problem.isEmpty() ? problem
+                                    : QStringLiteral("There would be no point on the axis that sees the two points "
+                                                     "at a right angle.");
+    }
+    return problem;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QString checkShoulder(const ChangedObject &object)
+{
+    QString problem;
+    const double length = object.value("length", problem);
+    if (problem.isEmpty()
+        && (length <= 0 || VToolShoulderPoint::FindPoint(object.position("p1Line"), object.position("p2Line"),
+                                                         object.position("pShoulder"), qApp->toPixel(length))
+                               == object.position("p2Line")))
+    {
+        problem = QStringLiteral("There would be no point at this distance from the shoulder point.");
+    }
+    return problem;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QString checkCircles(const ChangedObject &object)
+{
+    QString problem;
+    const double radius1 = object.value("c1Radius", problem);
+    const double radius2 = object.value("c2Radius", problem);
+    if (problem.isEmpty() && (radius1 <= 0 || radius2 <= 0 || object.id("c1Center") == object.id("c2Center")))
+    {
+        problem = QStringLiteral("The two circles need different centers and radii greater than 0.");
+    }
+    else if (problem.isEmpty()
+             && IntersectCirclesTool::FindPoint(object.position("c1Center"), object.position("c2Center"),
+                                                qApp->toPixel(radius1), qApp->toPixel(radius2),
+                                                object.crossing()).isNull())
+    {
+        problem = QStringLiteral("The two circles would not intersect.");
+    }
+    return problem;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QString checkCircleLine(const ChangedObject &object)
+{
+    QString problem;
+    const double radius = object.value("radius", problem);
+    if (problem.isEmpty() && (radius <= 0 || object.id("firstPoint") == object.id("secondPoint")))
+    {
+        problem = QStringLiteral("The line needs two different points and the radius must be greater than 0.");
+    }
+    else if (problem.isEmpty()
+             && IntersectArcLineTool::FindPoint(qApp->toPixel(radius), object.position("center"),
+                                                object.position("firstPoint"),
+                                                object.position("secondPoint")).isNull())
+    {
+        problem = QStringLiteral("The circle and the line would not meet.");
+    }
+    return problem;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QString checkCircleTangent(const ChangedObject &object)
+{
+    QString problem;
+    const double radius = object.value("cRadius", problem);
+    if (problem.isEmpty() && (radius <= 0 || object.id("cCenter") == object.id("tangent")))
+    {
+        problem = QStringLiteral("The point must differ from the center and the radius must be greater than 0.");
+    }
+    else if (problem.isEmpty()
+             && IntersectCircleTangentTool::FindPoint(object.position("tangent"), object.position("cCenter"),
+                                                      qApp->toPixel(radius), object.crossing()).isNull())
+    {
+        problem = QStringLiteral("There would be no tangent: the point lies inside the circle.");
+    }
+    return problem;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QString checkArcs(const ChangedObject &object)
+{
+    QString problem;
+    const QSharedPointer<VArc> arc1 = arcOf(object.context, object.id("firstArc"));
+    const QSharedPointer<VArc> arc2 = arcOf(object.context, object.id("secondArc"));
+    if (arc1.isNull() || arc2.isNull() || object.id("firstArc") == object.id("secondArc"))
+    {
+        problem = QStringLiteral("'first_arc_id' and 'second_arc_id' must be two different arcs.");
+    }
+    else if (VToolPointOfIntersectionArcs::FindPoint(arc1.data(), arc2.data(), object.crossing()).isNull())
+    {
+        problem = QStringLiteral("The two arcs would not intersect.");
+    }
+    return problem;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QString checkArcTangent(const ChangedObject &object)
+{
+    QString problem;
+    const QSharedPointer<VArc> arc = arcOf(object.context, object.id("arc"));
+    if (arc.isNull())
+    {
+        problem = QStringLiteral("'arc_id' must be an arc of the active draft block.");
+    }
+    else if (IntersectCircleTangentTool::FindPoint(object.position("tangent"),
+                                                   static_cast<QPointF>(arc->GetCenter()), arc->GetRadius(),
+                                                   object.crossing()).isNull())
+    {
+        problem = QStringLiteral("There would be no tangent: the point lies inside the arc's circle.");
+    }
+    return problem;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QString checkCurves(const ChangedObject &object)
+{
+    QString problem;
+    const QSharedPointer<VAbstractCurve> first = curveOf(object.context, object.id("curve1"));
+    const QSharedPointer<VAbstractCurve> second = curveOf(object.context, object.id("curve2"));
+    const VCrossCurvesPoint vertical =
+        static_cast<VCrossCurvesPoint>(object.element.attribute(QStringLiteral("vCrossPoint")).toInt());
+    const HCrossCurvesPoint horizontal =
+        static_cast<HCrossCurvesPoint>(object.element.attribute(QStringLiteral("hCrossPoint")).toInt());
+    if (first.isNull() || second.isNull() || object.id("curve1") == object.id("curve2"))
+    {
+        problem = QStringLiteral("'first_curve_id' and 'second_curve_id' must be two different curves.");
+    }
+    else if (VToolPointOfIntersectionCurves::FindPoint(first->getPoints(), second->getPoints(), vertical,
+                                                       horizontal).isNull())
+    {
+        problem = QStringLiteral("The two curves would not cross.");
+    }
+    return problem;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Circle, arc and curve intersections, cuts, axes and the like must still exist after the change; the program would
+/// otherwise stop on an error dialog while re-computing the pattern. Returns the problem, or an empty text.
+QString checkGeometryAfterChange(const PatternContext &context, const QDomElement &element,
+                                 const QMap<QString, QString> &changes)
+{
+    using Checker = QString (*)(const ChangedObject &);
+    static const QMap<QString, Checker> checkers{
+        {VToolLineIntersect::ToolType, checkLineIntersect},
+        {QStringLiteral("lineIntersectAxis"), checkLineIntersectAxis},
+        {QStringLiteral("curveIntersectAxis"), checkCurveIntersectAxis},
+        {QStringLiteral("cutSpline"), checkCut},
+        {QStringLiteral("cutSplinePath"), checkCut},
+        {QStringLiteral("cutArc"), checkCut},
+        {QStringLiteral("triangle"), checkTriangleObject},
+        {QStringLiteral("shoulder"), checkShoulder},
+        {QStringLiteral("pointOfIntersectionCircles"), checkCircles},
+        {QStringLiteral("pointOfContact"), checkCircleLine},
+        {QStringLiteral("pointFromCircleAndTangent"), checkCircleTangent},
+        {QStringLiteral("pointOfIntersectionArcs"), checkArcs},
+        {QStringLiteral("pointFromArcAndTangent"), checkArcTangent},
+        {QStringLiteral("pointOfIntersectionCurves"), checkCurves}};
+    QString problem;
+    const Checker checker = checkers.value(element.attribute(AttrType), nullptr);
+    if (checker != nullptr)
+    {
+        try
+        {
+            const ChangedObject object{context, element, changes, *context.data->DataVariables()};
+            problem = checker(object);
+        }
+        catch (const VException &)
+        {
+            problem = QStringLiteral("The new references are not valid for this object.");
+        }
+    }
+    return problem;
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -2331,10 +2708,17 @@ void collectChanges(const PatternContext &context, const QDomElement &calculatio
                                  arguments.value(QLatin1String(attribute.argument)), changes, error);
                     break;
                 case AttrKind::Formula:
+                case AttrKind::Number:
                     checkNewFormula(context, old_element, attribute, arguments, changes, error);
                     break;
                 case AttrKind::Reference:
                     checkNewReference(context, calculation, id, attribute, arguments, changes, error);
+                    break;
+                case AttrKind::CurveReference:
+                    checkNewCurveReference(context, calculation, id, attribute, arguments, changes, error);
+                    break;
+                case AttrKind::Direction:
+                    checkNewDirection(attribute, arguments, changes, error);
                     break;
             }
         }
@@ -2342,6 +2726,11 @@ void collectChanges(const PatternContext &context, const QDomElement &calculatio
     if (error.isEmpty() && changes.isEmpty())
     {
         error = QStringLiteral("Nothing to change: give at least one of: %1.").arg(known.join(QStringLiteral(", ")));
+    }
+    if (error.isEmpty())
+    {
+        const QString problem = checkGeometryAfterChange(context, old_element, changes);
+        error = problem.isEmpty() ? QString() : problem + QStringLiteral(" Nothing was changed.");
     }
 }
 } // namespace
@@ -4593,23 +4982,48 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
                                                                              "list_objects).")));
     update_properties.insert(QStringLiteral("name"), stringProperty(QStringLiteral("New point name.")));
     update_properties.insert(QStringLiteral("length"),
-                             stringProperty(QStringLiteral("New length, number or formula (alongLine: "
-                                                           "'CurrentLength' may be used).")));
+                             stringProperty(QStringLiteral("New number or formula (alongLine: 'CurrentLength' may "
+                                                           "be used).")));
     update_properties.insert(QStringLiteral("angle"),
-                             stringProperty(QStringLiteral("endLine: new angle, number or formula in degrees.")));
-    update_properties.insert(QStringLiteral("base_point_id"),
-                             idProperty(QStringLiteral("endLine/alongLine: new base point.")));
-    update_properties.insert(QStringLiteral("second_point_id"),
-                             idProperty(QStringLiteral("alongLine: new second point; line: new second point.")));
-    update_properties.insert(QStringLiteral("first_point_id"), idProperty(QStringLiteral("line: new first point.")));
+                             stringProperty(QStringLiteral("New number or formula in degrees.")));
+    update_properties.insert(QStringLiteral("x"),
+                             stringProperty(QStringLiteral("Base point only: x in the pattern unit.")));
+    update_properties.insert(QStringLiteral("y"),
+                             stringProperty(QStringLiteral("Base point only: y in the pattern unit.")));
+    for (const char *key : {"base_point_id", "first_point_id", "second_point_id", "vertex_point_id",
+                            "third_point_id", "line1_point1_id", "line1_point2_id", "line2_point1_id",
+                            "line2_point2_id", "line_point1_id", "line_point2_id", "shoulder_point_id",
+                            "axis_point1_id", "axis_point2_id", "x_from_point_id", "y_from_point_id", "curve_id",
+                            "center_point_id", "center1_point_id", "center2_point_id", "tangent_point_id",
+                            "first_arc_id", "second_arc_id", "arc_id", "first_curve_id", "second_curve_id"})
+    {
+        update_properties.insert(QLatin1String(key),
+                                 idProperty(QStringLiteral("New referenced point (or, for curves and arcs, curve) "
+                                                           "id: an earlier object.")));
+    }
+    for (const char *key : {"radius", "radius1", "radius2"})
+    {
+        update_properties.insert(QLatin1String(key),
+                                 stringProperty(QStringLiteral("Circle points: new radius, number or formula.")));
+    }
+    update_properties.insert(QStringLiteral("from"),
+                             QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                         {QStringLiteral("enum"), QJsonArray{QStringLiteral("start"),
+                                                                             QStringLiteral("end")}},
+                                         {QStringLiteral("description"),
+                                          QStringLiteral("cutCurve points: count from the start or the end.")}});
     registry.registerTool(editingTool(
         QStringLiteral("update_object"),
-        QStringLiteral("Changes one object of the active draft block, as the tool dialogs do; it is one undo step and "
-                       "everything that depends on it follows. Give 'id' and only the properties to change. endLine "
-                       "point: name, length, angle, base_point_id. alongLine point: name, length, base_point_id, "
-                       "second_point_id. line: first_point_id, second_point_id. A reference may only point at an "
-                       "earlier object (no circular dependencies); a point cannot be renamed while a formula uses "
-                       "its name. Errors leave the pattern unchanged."),
+        QStringLiteral("Changes parameters of an existing object; everything that depends on it follows "
+                       "automatically. One undo step. Give the object's 'id' plus only the parameters to change; "
+                       "the parameters are the same as when the object was created: name, length, angle (formulas "
+                       "or numbers), the referenced point ids (base_point_id, second_point_id, first_point_id, "
+                       "vertex_point_id, third_point_id, line1_point1_id, line_point1_id, axis_point1_id, "
+                       "curve_id, ...; 'from' \"start\"/\"end\" for cutCurve points), and x/y for the base point of "
+                       "a draft block (pattern unit). Which ones apply depends on the object: see its definition "
+                       "in list_objects. Errors (bad formula, reference to a later object, a name still used in "
+                       "formulas, a result that would not exist such as circles that no longer meet) leave the "
+                       "pattern unchanged."),
         QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
                     {QStringLiteral("properties"), update_properties},
                     {QStringLiteral("required"), QJsonArray{QStringLiteral("id")}}},

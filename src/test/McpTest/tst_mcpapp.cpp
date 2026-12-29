@@ -506,7 +506,7 @@ void TST_McpApp::updateObjectChangesAndValidates()
     fails(QStringLiteral("update_object"), change(e_id, "length", QStringLiteral("2*(")));
     fails(QStringLiteral("update_object"), change(e_id, "base_point_id", e_id));
     fails(QStringLiteral("update_object"), change(e_id, "base_point_id", f_id));
-    fails(QStringLiteral("update_object"), change(a_id, "name", QStringLiteral("Z")));
+    fails(QStringLiteral("update_object"), change(a_id, "length", QStringLiteral("1")));   // a base point has none
     fails(QStringLiteral("update_object"), change(9999, "length", QStringLiteral("1")));
     QVERIFY(isNear(point(QStringLiteral("E2")).value(QStringLiteral("x")).toDouble()
                        - a.value(QStringLiteral("x")).toDouble(), 6.0));
@@ -1191,3 +1191,70 @@ void TST_McpApp::addPointsOfEveryType()
     QCOMPARE(ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt(), before);
     ok(QStringLiteral("redo"), QJsonObject{{QStringLiteral("steps"), added}});
 }
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::updateObjectChangesEveryPointType()
+{
+    const auto add = [this](const char *type, const QJsonObject &arguments)
+    {
+        QJsonObject all = arguments;
+        all.insert(QStringLiteral("type"), QLatin1String(type));
+        return ok(QStringLiteral("add_point"), all).value(QStringLiteral("id")).toInt();
+    };
+    const auto change = [this](int id, const QJsonObject &arguments)
+    {
+        QJsonObject all = arguments;
+        all.insert(QStringLiteral("id"), id);
+        return tool(QStringLiteral("update_object"), all);
+    };
+    const auto changed = [&](int id, const QJsonObject &arguments)
+    {
+        const QJsonObject result = change(id, arguments);
+        QVERIFY2(!result.value(QStringLiteral("isError")).toBool(), "the change should have worked");
+    };
+    const auto refused = [&](int id, const QJsonObject &arguments)
+    {
+        QVERIFY2(change(id, arguments).value(QStringLiteral("isError")).toBool(), "the change should be refused");
+    };
+    const int a = point(QStringLiteral("A")).value(QStringLiteral("id")).toInt();
+    const int p1 = add("endLine", args({{"base_point_id", a}, {"length", "10"}, {"angle", "0"}}));
+    const int p2 = add("endLine", args({{"base_point_id", a}, {"length", "10"}, {"angle", "270"}}));
+    const int p3 = add("endLine", args({{"base_point_id", p1}, {"length", "10"}, {"angle", "270"}}));
+
+    // The objects, one of each kind that has something to change.
+    const int normal = add("normal", args({{"base_point_id", a}, {"second_point_id", p1}, {"length", "4"}}));
+    const int bisector = add("bisector", args({{"first_point_id", p1}, {"vertex_point_id", a},
+                                               {"third_point_id", p2}, {"length", "5"}}));
+    const int crossing = add("lineIntersect", args({{"line1_point1_id", a}, {"line1_point2_id", p3},
+                                                    {"line2_point1_id", p1}, {"line2_point2_id", p2}}));
+    const int height = add("height", args({{"base_point_id", p3}, {"line_point1_id", a}, {"line_point2_id", p1}}));
+    const int axis = add("lineIntersectAxis", args({{"base_point_id", a}, {"first_point_id", p1},
+                                                    {"second_point_id", p3}, {"angle", "0"}}));
+    const int circles = add("intersectCircles", args({{"center1_point_id", a}, {"center2_point_id", p1},
+                                                      {"radius1", "7"}, {"radius2", "7"}}));
+    const int arc = ok(QStringLiteral("add_arc"), args({{"center_point_id", a}, {"radius", "7"},
+                                                        {"start_angle", "0"}, {"end_angle", "180"}}))
+                        .value(QStringLiteral("id")).toInt();
+    const int cut = add("cutCurve", args({{"curve_id", arc}, {"length", "3"}}));
+
+    changed(normal, args({{"length", "6"}, {"angle", "45"}}));
+    changed(bisector, args({{"length", "3"}}));
+    changed(crossing, args({{"line1_point2_id", p1}}));
+    changed(height, args({{"base_point_id", p2}}));
+    changed(cut, args({{"from", "end"}, {"length", "5"}}));
+    changed(circles, args({{"radius1", "8"}}));
+    changed(axis, args({{"angle", "180"}}));
+
+    // Changes that would leave no point are refused and change nothing.
+    refused(circles, args({{"radius1", "1"}, {"radius2", "1"}}));
+    refused(circles, args({{"center2_point_id", a}}));
+    refused(axis, args({{"angle", "90"}}));
+    refused(cut, args({{"length", "30"}}));
+    refused(cut, args({{"from", "middle"}}));
+    refused(cut, args({{"curve_id", p1}}));
+    refused(crossing, args({{"line2_point1_id", p2}, {"line2_point2_id", p2}}));
+    refused(normal, args({{"radius", "3"}}));
+    refused(normal, args({{"base_point_id", normal}}));
+    refused(normal, args({{"length", "nonsense"}}));
+}
+

@@ -70,6 +70,7 @@ private slots:
     void openPatternOnlyOpensIntoAnEmptyWindow();
     void measurementsAreCreatedAttachedAndChanged();
     void addPointsOfEveryType();
+    void updateObjectChangesEveryPointType();
 
 private:
     QString     appBinary() const;
