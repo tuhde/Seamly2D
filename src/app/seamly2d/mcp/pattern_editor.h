@@ -66,6 +66,18 @@ public:
     /// Tool `add_elliptical_arc`: draws an elliptical arc around an existing point as one undo step.
     static McpToolResult addEllipticalArc(const QJsonObject &arguments);
 
+    /// Tool `add_piece`: creates a pattern piece from an outline of the active draft block as one undo step.
+    static McpToolResult addPiece(const QJsonObject &arguments);
+
+    /// Tool `list_pieces`: the pattern pieces with their properties.
+    static McpToolResult listPieces(const QJsonObject &arguments);
+
+    /// Tool `update_piece`: changes name, cutting instructions or seam allowance of a piece as one undo step.
+    static McpToolResult updatePiece(const QJsonObject &arguments);
+
+    /// Tool `delete_piece`: deletes a piece as one undo step.
+    static McpToolResult deletePiece(const QJsonObject &arguments);
+
     /// Tool `set_variable`: creates or changes a custom variable (increment) as one undo step.
     static McpToolResult setVariable(const QJsonObject &arguments);
 

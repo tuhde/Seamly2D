@@ -26,6 +26,7 @@
 
 #include "pattern_editor.h"
 
+#include <algorithm>
 #include <functional>
 
 #include <QDomElement>
@@ -57,6 +58,10 @@
 #include "../../../libs/vpatterndb/variables/vlinelength.h"
 #include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toollinepoint/vtoolalongline.h"
 #include "../../../libs/vtools/tools/drawTools/toolpoint/toolsinglepoint/toollinepoint/vtoolendline.h"
+#include "../../../libs/vpatterndb/floatItemData/vpiecelabeldata.h"
+#include "../../../libs/vpatterndb/vpiece.h"
+#include "../../../libs/vpatterndb/vpiecenode.h"
+#include "../../../libs/vtools/tools/pattern_piece_tool.h"
 #include "../../../libs/vtools/tools/vabstracttool.h"
 #include "../../../libs/vtools/tools/drawTools/toolcurve/vtoolarc.h"
 #include "../../../libs/vtools/tools/drawTools/toolcurve/vtoolcubicbezier.h"
@@ -64,7 +69,9 @@
 #include "../../../libs/vtools/tools/drawTools/toolcurve/vtoolspline.h"
 #include "../../../libs/vtools/tools/drawTools/toolcurve/vtoolsplinepath.h"
 #include "../../../libs/vtools/tools/drawTools/vtoolline.h"
+#include "../../../libs/vtools/undocommands/deletepiece.h"
 #include "../../../libs/vtools/undocommands/deltool.h"
+#include "../../../libs/vtools/undocommands/savepieceoptions.h"
 #include "../../../libs/vtools/undocommands/savetooloptions.h"
 #include "../../../libs/vwidgets/vmaingraphicsscene.h"
 
@@ -1950,6 +1957,620 @@ McpToolResult PatternEditor::deleteVariable(const QJsonObject &arguments)
     return result;
 }
 
+namespace
+{
+/// VAbstractTool::PrepareNodes() is protected static; a derived struct that is never instantiated may expose it.
+struct ToolAccess : VAbstractTool
+{
+    using VAbstractTool::PrepareNodes;
+};
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Piece node type for a draft object, or Tool::LAST_ONE_DO_NOT_USE if the object cannot be part of a piece outline.
+Tool nodeTypeFor(GOType type)
+{
+    Tool node_type = Tool::LAST_ONE_DO_NOT_USE;
+    switch (type)
+    {
+        case GOType::Point:
+            node_type = Tool::NodePoint;
+            break;
+        case GOType::Arc:
+            node_type = Tool::NodeArc;
+            break;
+        case GOType::EllipticalArc:
+            node_type = Tool::NodeElArc;
+            break;
+        case GOType::Spline:
+        case GOType::CubicBezier:
+            node_type = Tool::NodeSpline;
+            break;
+        case GOType::SplinePath:
+        case GOType::CubicBezierPath:
+            node_type = Tool::NodeSplinePath;
+            break;
+        default:
+            break;
+    }
+    return node_type;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+double polygonArea(const QVector<QPointF> &points)
+{
+    double twice = 0;
+    for (int i = 0; i < points.size(); ++i)
+    {
+        const QPointF &a = points.at(i);
+        const QPointF &b = points.at((i + 1) % points.size());
+        twice += a.x() * b.y() - b.x() * a.y();
+    }
+    return qAbs(twice) / 2.0;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+double polygonPerimeter(const QVector<QPointF> &points)
+{
+    double length = 0;
+    for (int i = 0; i < points.size(); ++i)
+    {
+        length += QLineF(points.at(i), points.at((i + 1) % points.size())).length();
+    }
+    return length;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Describes a piece: name, size of the outline, seam allowance, cutting instructions, area and perimeter.
+QJsonObject pieceJson(const VContainer *data, quint32 id, const VPiece &piece)
+{
+    QJsonObject result{{QStringLiteral("id"), static_cast<qint64>(id)},
+                       {QStringLiteral("name"), piece.GetName()},
+                       {QStringLiteral("nodes"), piece.GetPath().nodeCount()},
+                       {QStringLiteral("seamAllowance"), piece.hasSeamAllowance()},
+                       {QStringLiteral("seamAllowanceWidth"), round3(piece.GetSAWidth())}};
+    // A piece can belong to another draft block than the active one; its tool keeps the data it needs (this is also
+    // what the layout code uses).
+    VAbstractTool *tool = qobject_cast<VAbstractTool *>(VAbstractPattern::getTool(id));
+    const VContainer *piece_data = tool != nullptr ? tool->getData() : data;
+
+    const VPieceLabelData &label = piece.GetPatternPieceData();
+    result.insert(QStringLiteral("quantity"), label.GetQuantity());
+    result.insert(QStringLiteral("onFold"), label.IsOnFold());
+    result.insert(QStringLiteral("inLayout"), piece.isInLayout());
+    if (!label.GetLetter().isEmpty())
+    {
+        result.insert(QStringLiteral("letter"), label.GetLetter());
+    }
+    if (!label.GetAnnotation().isEmpty())
+    {
+        result.insert(QStringLiteral("annotation"), label.GetAnnotation());
+    }
+    try
+    {
+        const QVector<QPointF> outline = piece.mainPathPoints(piece_data);
+        const double unit_factor = qApp->fromPixel(1.0);
+        result.insert(QStringLiteral("area"), round3(polygonArea(outline) * unit_factor * unit_factor));
+        result.insert(QStringLiteral("perimeter"), round3(polygonPerimeter(outline) * unit_factor));
+    }
+    catch (const VException &exception)
+    {
+        result.insert(QStringLiteral("measureError"), exception.ErrorMessage());
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The scene that shows the pattern pieces. The main window owns two scenes, the draft scene (created first) and the
+/// piece scene; both are its children, in creation order. Returns nullptr when that does not hold.
+VMainGraphicsScene *pieceScene()
+{
+    VMainGraphicsScene *scene = nullptr;
+    const QWidget *window = qApp->getMainWindow();
+    if (window != nullptr)
+    {
+        const QList<VMainGraphicsScene *> scenes =
+            window->findChildren<VMainGraphicsScene *>(QString(), Qt::FindDirectChildrenOnly);
+        if (scenes.size() == 2)
+        {
+            scene = scenes.at(1);
+        }
+    }
+    return scene;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// True if another piece than `except_id` already has this name.
+bool pieceNameTaken(const VContainer *data, const QString &name, quint32 except_id)
+{
+    bool taken = false;
+    const QHash<quint32, VPiece> *pieces = data->DataPieces();
+    for (auto it = pieces->constBegin(); it != pieces->constEnd() && !taken; ++it)
+    {
+        taken = it.key() != except_id && it.value().GetName() == name;
+    }
+    return taken;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Checks `seam_allowance_width` (a number or formula, not negative). Without it the default seam allowance of the
+/// preferences is used, like the Piece tool dialog does. Sets `error` when it is invalid.
+QString seamAllowanceWidth(const PatternContext &context, const QJsonObject &arguments, double &value, QString &error)
+{
+    QString width = formulaArg(arguments, "seam_allowance_width");
+    if (width.isEmpty())
+    {
+        value = UnitConvertor(qApp->Settings()->GetDefaultSeamAllowance(), StrToUnits(qApp->Settings()->getUnit()),
+                              qApp->patternUnit());
+        width = QString::number(value);
+    }
+    else if (formulaValue(*context.data->DataVariables(), QStringLiteral("seam_allowance_width"), width, value, error)
+             && value < 0)
+    {
+        error = QStringLiteral("'seam_allowance_width' must not be negative.");
+    }
+    return width;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Reads the outline of `add_piece`: the nodes in order. Sets `error` and leaves `nodes` incomplete when an entry is
+/// not usable.
+void readOutline(const PatternContext &context, const QJsonArray &entries, QVector<VPieceNode> &nodes, QString &error)
+{
+    QSet<quint32> used;
+    int point_nodes = 0;
+    for (int i = 0; i < entries.size() && error.isEmpty(); ++i)
+    {
+        const QJsonValue entry = entries.at(i);
+        const QJsonValue id_value = entry.isObject() ? entry.toObject().value(QStringLiteral("id")) : entry;
+        quint32 id = NULL_ID;
+        Tool type = Tool::LAST_ONE_DO_NOT_USE;
+        if (!id_value.isDouble() || id_value.toDouble() < 1 || id_value.toDouble() != qFloor(id_value.toDouble()))
+        {
+            error = QStringLiteral("nodes[%1] must be an object id (see list_objects).").arg(i);
+        }
+        else if (used.contains(id = static_cast<quint32>(id_value.toDouble())))
+        {
+            error = QStringLiteral("Object %1 appears twice in 'nodes'.").arg(id);
+        }
+        else
+        {
+            used.insert(id);
+            try
+            {
+                const QSharedPointer<VGObject> object = context.data->GetGObject(id);
+                type = object.isNull() ? Tool::LAST_ONE_DO_NOT_USE : nodeTypeFor(object->getType());
+                if (type == Tool::LAST_ONE_DO_NOT_USE)
+                {
+                    error = QStringLiteral("nodes[%1] = %2 cannot be part of an outline (use points, curves and "
+                                           "arcs; straight edges between consecutive points need no entry).")
+                                .arg(i).arg(id);
+                }
+            }
+            catch (const VException &)
+            {
+                error = QStringLiteral("nodes[%1] = %2 does not exist in the active draft block (see list_objects).")
+                            .arg(i).arg(id);
+            }
+        }
+        if (error.isEmpty())
+        {
+            point_nodes += type == Tool::NodePoint ? 1 : 0;
+            nodes.append(VPieceNode(id, type, entry.isObject()
+                                                  && entry.toObject().value(QStringLiteral("reverse")).toBool(false)));
+        }
+    }
+    if (error.isEmpty() && point_nodes < 2)
+    {
+        error = QStringLiteral("The outline needs at least 2 points.");
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Curves and arcs are drawn from one end to the other: flips them when they run against the outline direction,
+/// unless the caller said how to run them.
+void orientCurves(const PatternContext &context, const QJsonArray &entries, QVector<VPieceNode> &nodes)
+{
+    for (int i = 0; i < nodes.size(); ++i)
+    {
+        const bool explicit_reverse = entries.at(i).isObject()
+                                      && entries.at(i).toObject().contains(QStringLiteral("reverse"));
+        const VPieceNode &previous = nodes.at((i + nodes.size() - 1) % nodes.size());
+        if (nodes.at(i).GetTypeTool() != Tool::NodePoint && !explicit_reverse
+            && previous.GetTypeTool() == Tool::NodePoint)
+        {
+            const QSharedPointer<VAbstractCurve> curve =
+                context.data->GeometricObject<VAbstractCurve>(nodes.at(i).GetId());
+            const QPointF from = static_cast<QPointF>(*context.data->GeometricObject<VPointF>(previous.GetId()));
+            nodes[i].SetReverse(QLineF(from, curve->getLastPoint()).length()
+                                < QLineF(from, curve->getFirstPoint()).length());
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Creates the piece like the Piece tool dialog does. Returns its id, or NULL_ID with `error` set.
+quint32 createPiece(const PatternContext &context, VPiece piece, const QString &width, QString &error)
+{
+    quint32 new_id = NULL_ID;
+    VMainGraphicsScene *scene = pieceScene();
+    if (scene == nullptr)
+    {
+        error = QStringLiteral("The Seamly2D main window is not available.");
+    }
+    else
+    {
+        QUndoStack *stack = qApp->getUndoStack();
+        stack->beginMacro(QObject::tr("MCP: add piece %1").arg(piece.GetName()));   // the tool ends this macro itself
+        PatternPieceTool *tool = nullptr;
+        try
+        {
+            piece.GetPath().setNodes(ToolAccess::PrepareNodes(piece.GetPath(), scene, context.doc, context.data));
+            QString width_formula = width;
+            tool = PatternPieceTool::Create(0, piece, width_formula, scene, context.doc, context.data,
+                                            Document::FullParse, Source::FromGui);
+            if (tool != nullptr)
+            {
+                tool->RefreshGeometry();
+                new_id = tool->getId();
+            }
+            else
+            {
+                stack->endMacro();
+                error = QStringLiteral("The piece could not be created.");
+            }
+        }
+        catch (const VException &exception)
+        {
+            stack->endMacro();
+            error = QStringLiteral("Could not create the piece: %1").arg(exception.ErrorMessage());
+        }
+    }
+    return new_id;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// A piece together with the data container that can resolve its nodes (a piece may belong to another draft block than
+/// the active one, so the container of its own tool is used, like the layout code does).
+struct PieceRef
+{
+    quint32           id = NULL_ID;
+    PatternPieceTool *tool = nullptr;
+    const VContainer *data = nullptr;
+    VPiece            piece;
+    QString           error;
+};
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Finds the piece named by `piece_id`; `error` is set when it does not exist or cannot be changed.
+PieceRef findPiece(const QJsonObject &arguments)
+{
+    PieceRef ref;
+    VContainer *current = qApp->getCurrentData();
+    const QJsonValue id_value = arguments.value(QStringLiteral("piece_id"));
+    if (current == nullptr || qApp->getCurrentDocument() == nullptr)
+    {
+        ref.error = QStringLiteral("No pattern is open in Seamly2D.");
+    }
+    else if (!id_value.isDouble() || id_value.toDouble() < 1 || id_value.toDouble() != qFloor(id_value.toDouble()))
+    {
+        ref.error = QStringLiteral("'piece_id' is required: the id of a piece (see list_pieces).");
+    }
+    else
+    {
+        ref.id = static_cast<quint32>(id_value.toDouble());
+        if (!current->DataPieces()->contains(ref.id))
+        {
+            ref.error = QStringLiteral("There is no piece with id %1 (see list_pieces).").arg(ref.id);
+        }
+        else if ((ref.tool = qobject_cast<PatternPieceTool *>(VAbstractPattern::getTool(ref.id))) == nullptr)
+        {
+            ref.error = QStringLiteral("The piece %1 cannot be changed with this tool.").arg(ref.id);
+        }
+        else
+        {
+            ref.data = ref.tool->getData();
+            ref.piece = ref.data->GetPiece(ref.id);
+            if (ref.piece.isLocked())
+            {
+                ref.error = QStringLiteral("The piece \"%1\" is locked; unlock it in Seamly2D first.")
+                                .arg(ref.piece.GetName());
+            }
+        }
+    }
+    return ref;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Pushes the change like the piece dialog does (SavePieceOptions) and reports the new state of the piece.
+McpToolResult applyPieceChange(const PieceRef &ref, const VPiece &new_piece, const QString &undo_text,
+                               const QString &message)
+{
+    VAbstractPattern *doc = qApp->getCurrentDocument();
+    QUndoStack *stack = qApp->getUndoStack();
+    stack->beginMacro(undo_text);
+    SavePieceOptions *command = new SavePieceOptions(ref.piece, new_piece, doc, ref.id);
+    QObject::connect(command, &SavePieceOptions::NeedLiteParsing, doc, &VAbstractPattern::LiteParseTree);
+    stack->push(command);
+    stack->endMacro();
+    // Re-read: the lite parse rebuilds the piece data.
+    const VContainer *data = ref.tool != nullptr ? ref.tool->getData() : qApp->getCurrentData();
+    return McpToolResult::ok(message, pieceJson(data, ref.id, data->GetPiece(ref.id)));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Applies the properties of `update_piece` that were given to `piece`; sets `error` when one is invalid.
+void applyPieceProperties(const PieceRef &ref, const QJsonObject &arguments, VPiece &piece, QString &error)
+{
+    if (arguments.contains(QStringLiteral("name")))
+    {
+        const QString name = stringArg(arguments, "name");
+        if (name.isEmpty())
+        {
+            error = QStringLiteral("'name' must not be empty.");
+        }
+        else if (pieceNameTaken(qApp->getCurrentData(), name, ref.id))
+        {
+            error = QStringLiteral("A piece named \"%1\" already exists.").arg(name);
+        }
+        else
+        {
+            piece.SetName(name);
+        }
+    }
+    const QJsonValue quantity = arguments.value(QStringLiteral("quantity"));
+    if (error.isEmpty() && arguments.contains(QStringLiteral("quantity")))
+    {
+        if (!quantity.isDouble() || quantity.toDouble() != qFloor(quantity.toDouble()) || quantity.toDouble() < 1
+            || quantity.toDouble() > 999)
+        {
+            error = QStringLiteral("'quantity' must be a whole number from 1 to 999: how many pieces to cut.");
+        }
+        else
+        {
+            piece.GetPatternPieceData().SetQuantity(static_cast<int>(quantity.toDouble()));
+        }
+    }
+    if (error.isEmpty() && arguments.contains(QStringLiteral("letter")))
+    {
+        piece.GetPatternPieceData().SetLetter(arguments.value(QStringLiteral("letter")).toString());
+    }
+    if (error.isEmpty() && arguments.contains(QStringLiteral("annotation")))
+    {
+        piece.GetPatternPieceData().SetAnnotation(arguments.value(QStringLiteral("annotation")).toString());
+    }
+    if (error.isEmpty() && arguments.contains(QStringLiteral("on_fold")))
+    {
+        piece.GetPatternPieceData().SetOnFold(arguments.value(QStringLiteral("on_fold")).toBool(false));
+    }
+    if (error.isEmpty() && arguments.contains(QStringLiteral("in_layout")))
+    {
+        piece.setInLayout(arguments.value(QStringLiteral("in_layout")).toBool(true));
+    }
+    if (error.isEmpty() && (arguments.contains(QStringLiteral("seam_allowance"))
+                            || arguments.contains(QStringLiteral("seam_allowance_width"))))
+    {
+        const bool seam_allowance = arguments.contains(QStringLiteral("seam_allowance"))
+                                        ? arguments.value(QStringLiteral("seam_allowance")).toBool(false)
+                                        : piece.hasSeamAllowance();
+        QString width = formulaArg(arguments, "seam_allowance_width");
+        double value = piece.GetSAWidth();
+        if (width.isEmpty())
+        {
+            width = piece.getSeamAllowanceWidthFormula();
+        }
+        else if (formulaValue(*ref.data->DataVariables(), QStringLiteral("seam_allowance_width"), width, value,
+                              error) && value < 0)
+        {
+            error = QStringLiteral("'seam_allowance_width' must not be negative.");
+        }
+        if (error.isEmpty())
+        {
+            piece.SetSeamAllowance(seam_allowance);
+            piece.setSeamAllowanceWidthFormula(width, value);
+        }
+    }
+}
+} // namespace
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::addPiece(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    const PatternContext context = currentContext(true);
+    QString error = context.error;
+    const QString name = stringArg(arguments, "name");
+    const QJsonArray entries = arguments.value(QStringLiteral("nodes")).toArray();
+    QVector<VPieceNode> nodes;
+    QString width;
+    double width_value = 0;
+    VPiece piece;
+    if (error.isEmpty() && name.isEmpty())
+    {
+        error = QStringLiteral("'name' is required (e.g. \"Front\").");
+    }
+    else if (error.isEmpty() && pieceNameTaken(context.data, name, NULL_ID))
+    {
+        error = QStringLiteral("A piece named \"%1\" already exists.").arg(name);
+    }
+    else if (error.isEmpty() && (!arguments.value(QStringLiteral("nodes")).isArray() || entries.size() < 3))
+    {
+        error = QStringLiteral("'nodes' must be an array with at least 3 entries: the ids of the points (and "
+                               "curves/arcs between them) along the outline, in order, e.g. [1,2,5,3]. Each entry is "
+                               "an id or {\"id\":..., \"reverse\":true|false}.");
+    }
+    if (error.isEmpty())
+    {
+        readOutline(context, entries, nodes, error);
+    }
+    if (error.isEmpty())
+    {
+        orientCurves(context, entries, nodes);
+        width = seamAllowanceWidth(context, arguments, width_value, error);
+    }
+    if (error.isEmpty())
+    {
+        piece.GetPath().setNodes(nodes);
+        piece.SetName(name);
+        piece.SetSeamAllowance(arguments.value(QStringLiteral("seam_allowance")).toBool(false));
+        piece.setColor(ColorBlack);
+        piece.setFill(FillNone);
+        piece.setInLayout(true);
+        piece.setSeamAllowanceWidthFormula(width, width_value);
+        // The outline must enclose an area; reject collinear or degenerate input before anything is created.
+        const QVector<QPointF> outline = piece.mainPathPoints(context.data);
+        if (outline.size() < 3 || polygonArea(outline) < 1e-6)
+        {
+            error = QStringLiteral("The outline does not enclose an area (points on one line or in the wrong order? "
+                                   "Check the node order with list_objects).");
+        }
+    }
+    const quint32 new_id = error.isEmpty() ? createPiece(context, piece, width, error) : NULL_ID;
+
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else
+    {
+        const QJsonObject details = pieceJson(context.data, new_id, context.data->GetPiece(new_id));
+        result = McpToolResult::ok(
+            QStringLiteral("Added piece \"%1\" (id %2): area %3 %4^2, perimeter %5 %4. Undo removes it.")
+                .arg(name).arg(new_id).arg(details.value(QStringLiteral("area")).toDouble())
+                .arg(UnitsToStr(qApp->patternUnit())).arg(details.value(QStringLiteral("perimeter")).toDouble()),
+            details);
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::listPieces(const QJsonObject &arguments)
+{
+    Q_UNUSED(arguments)
+    McpToolResult result;
+    VContainer *data = qApp->getCurrentData();
+    if (data == nullptr)
+    {
+        result = McpToolResult::error(QStringLiteral("No pattern is open in Seamly2D."));
+    }
+    else
+    {
+        QJsonArray list;
+        const QHash<quint32, VPiece> *pieces = data->DataPieces();
+        QList<quint32> ids = pieces->keys();
+        std::sort(ids.begin(), ids.end());
+        for (const quint32 id : ids)
+        {
+            list.append(pieceJson(data, id, pieces->value(id)));
+        }
+        result = McpToolResult::ok(QStringLiteral("%1 piece(s) (unit: %2).")
+                                       .arg(list.size()).arg(UnitsToStr(qApp->patternUnit())),
+                                   QJsonObject{{QStringLiteral("unit"), UnitsToStr(qApp->patternUnit())},
+                                               {QStringLiteral("pieces"), list}});
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::updatePiece(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    static const QStringList known{QStringLiteral("name"), QStringLiteral("quantity"), QStringLiteral("letter"),
+                                   QStringLiteral("annotation"), QStringLiteral("on_fold"),
+                                   QStringLiteral("in_layout"), QStringLiteral("seam_allowance"),
+                                   QStringLiteral("seam_allowance_width")};
+    const PieceRef ref = findPiece(arguments);
+    QString error = ref.error;
+    for (auto it = arguments.constBegin(); it != arguments.constEnd() && error.isEmpty(); ++it)
+    {
+        if (it.key() != QLatin1String("piece_id") && !known.contains(it.key()))
+        {
+            error = QStringLiteral("'%1' cannot be changed here. Changeable: %2.")
+                        .arg(it.key(), known.join(QStringLiteral(", ")));
+        }
+    }
+    if (error.isEmpty() && arguments.size() < 2)
+    {
+        error = QStringLiteral("Nothing to change: give at least one of: %1.").arg(known.join(QStringLiteral(", ")));
+    }
+    VPiece piece = ref.piece;
+    if (error.isEmpty())
+    {
+        applyPieceProperties(ref, arguments, piece, error);
+    }
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else
+    {
+        result = applyPieceChange(ref, piece, QObject::tr("MCP: change piece %1").arg(ref.piece.GetName()),
+                                  QStringLiteral("Changed piece \"%1\". Undo restores the old values.")
+                                      .arg(piece.GetName()));
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::deletePiece(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    VContainer *data = qApp->getCurrentData();
+    const QJsonValue id_value = arguments.value(QStringLiteral("id"));
+    PatternPieceTool *tool = nullptr;
+    quint32 id = NULL_ID;
+    QString error;
+    if (data == nullptr)
+    {
+        error = QStringLiteral("No pattern is open in Seamly2D.");
+    }
+    else if (!id_value.isDouble() || id_value.toDouble() < 1 || id_value.toDouble() != qFloor(id_value.toDouble()))
+    {
+        error = QStringLiteral("'id' is required: the id of the piece (see list_pieces).");
+    }
+    else if (!data->DataPieces()->contains(id = static_cast<quint32>(id_value.toDouble())))
+    {
+        error = QStringLiteral("There is no piece with id %1 (see list_pieces).").arg(id);
+    }
+    else if ((tool = qobject_cast<PatternPieceTool *>(VAbstractPattern::getTool(id))) == nullptr)
+    {
+        error = QStringLiteral("The piece %1 cannot be deleted with this tool.").arg(id);
+    }
+
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else
+    {
+        const QString name = data->GetPiece(id).GetName();
+        QUndoStack *stack = qApp->getUndoStack();
+        stack->beginMacro(QObject::tr("MCP: delete piece %1").arg(name));
+        tool->Remove(false);   // no confirmation; throws internally and is handled inside Remove()
+        // Remove(false) only schedules the re-parse when it asks for confirmation; without it the piece would stay in
+        // the program's data until the next full parse. Trigger it like the confirmed path does.
+        VAbstractPattern *doc = qApp->getCurrentDocument();
+        emit doc->NeedFullParsing();
+        stack->endMacro();
+        // The same applies to Undo/Redo of that command: connect its re-parse request, which the tool left
+        // unconnected.
+        if (stack->index() > 0)
+        {
+            const QUndoCommand *macro = stack->command(stack->index() - 1);
+            for (int i = 0; macro != nullptr && i < macro->childCount(); ++i)
+            {
+                DeletePiece *deleted = const_cast<DeletePiece *>(dynamic_cast<const DeletePiece *>(macro->child(i)));
+                if (deleted != nullptr)
+                {
+                    QObject::connect(deleted, &DeletePiece::NeedFullParsing, doc, &VAbstractPattern::NeedFullParsing);
+                }
+            }
+        }
+        result = McpToolResult::ok(QStringLiteral("Deleted piece \"%1\". Undo restores it.").arg(name),
+                                   QJsonObject{{QStringLiteral("id"), static_cast<qint64>(id)}});
+    }
+    return result;
+}
+
 //---------------------------------------------------------------------------------------------------------------------
 McpToolResult PatternEditor::undoRedo(const QJsonObject &arguments, bool undo)
 {
@@ -2244,6 +2865,89 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
                                   stringProperty(QStringLiteral("Variable name without #."))}}},
                     {QStringLiteral("required"), QJsonArray{QStringLiteral("name")}}},
         [](const QJsonObject &arguments) { return PatternEditor::deleteVariable(arguments); }));
+
+    registry.registerTool(readOnlyTool(
+        QStringLiteral("list_pieces"),
+        QStringLiteral("Lists the pattern pieces with id, name, number of outline nodes, seam allowance, cutting "
+                       "instructions (quantity, on fold, in layout, letter, annotation), area and perimeter (pattern "
+                       "unit). Use the ids with update_piece and delete_piece."),
+        emptySchema(), [](const QJsonObject &arguments) { return PatternEditor::listPieces(arguments); }));
+
+    QJsonObject piece_properties;
+    piece_properties.insert(QStringLiteral("name"),
+                            stringProperty(QStringLiteral("Name of the piece, e.g. \"Front\".")));
+    piece_properties.insert(
+        QStringLiteral("nodes"),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("array")},
+                    {QStringLiteral("minItems"), 3},
+                    {QStringLiteral("items"),
+                     QJsonObject{{QStringLiteral("oneOf"),
+                                  QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}},
+                                             QJsonObject{{QStringLiteral("type"), QStringLiteral("object")}}}}}},
+                    {QStringLiteral("description"),
+                     QStringLiteral("Ids of the outline in order: the points, and between two points the id of a "
+                                    "curve or arc if the edge is curved. Each entry is an id or {\"id\":..., "
+                                    "\"reverse\":true|false}.")}});
+    piece_properties.insert(QStringLiteral("seam_allowance"),
+                            QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
+                                        {QStringLiteral("description"), QStringLiteral("Add a seam allowance.")}});
+    piece_properties.insert(QStringLiteral("seam_allowance_width"),
+                            stringProperty(QStringLiteral("Seam allowance width, number or formula in the pattern "
+                                                          "unit; default: the preferences' default.")));
+    registry.registerTool(editingTool(
+        QStringLiteral("add_piece"),
+        QStringLiteral("Creates a pattern piece from the outline of the active draft block: the piece is what gets "
+                       "laid out, graded and exported. 'nodes' lists the ids of the outline's points in order "
+                       "(clockwise is the convention), and between two points the id of a curve or arc if the edge "
+                       "between them is curved; a straight edge needs no entry. The outline is closed "
+                       "automatically. Curves are flipped to run along the outline direction unless you give "
+                       "{\"id\":..., \"reverse\":true|false}. Optionally add a seam allowance. The result reports "
+                       "area and perimeter. It is one undo step; errors leave the pattern unchanged."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"), piece_properties},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("name"), QStringLiteral("nodes")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::addPiece(arguments); }));
+
+    QJsonObject update_piece_properties;
+    update_piece_properties.insert(QStringLiteral("piece_id"),
+                                   idProperty(QStringLiteral("Id of the piece (see list_pieces).")));
+    update_piece_properties.insert(QStringLiteral("name"), stringProperty(QStringLiteral("New name.")));
+    update_piece_properties.insert(QStringLiteral("quantity"),
+                                   idProperty(QStringLiteral("How many pieces to cut (1-999).")));
+    update_piece_properties.insert(QStringLiteral("letter"), stringProperty(QStringLiteral("Piece letter.")));
+    update_piece_properties.insert(QStringLiteral("annotation"), stringProperty(QStringLiteral("Annotation text.")));
+    update_piece_properties.insert(QStringLiteral("on_fold"),
+                                   QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
+                                               {QStringLiteral("description"), QStringLiteral("Cut on the fold.")}});
+    update_piece_properties.insert(QStringLiteral("in_layout"),
+                                   QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
+                                               {QStringLiteral("description"),
+                                                QStringLiteral("Include in the layout.")}});
+    update_piece_properties.insert(QStringLiteral("seam_allowance"),
+                                   QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
+                                               {QStringLiteral("description"), QStringLiteral("Seam allowance on.")}});
+    update_piece_properties.insert(QStringLiteral("seam_allowance_width"),
+                                   stringProperty(QStringLiteral("Seam allowance width, number or formula.")));
+    registry.registerTool(editingTool(
+        QStringLiteral("update_piece"),
+        QStringLiteral("Changes properties of a piece: name, quantity, letter, annotation, on_fold, in_layout and "
+                       "the seam allowance. Give 'piece_id' and only what changes; it is one undo step. Locked "
+                       "pieces are refused."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"), update_piece_properties},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("piece_id")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::updatePiece(arguments); }));
+
+    registry.registerTool(deleteTool(
+        QStringLiteral("delete_piece"),
+        QStringLiteral("Deletes a pattern piece without asking; it is one undo step and Undo restores it. The "
+                       "objects of the draft block stay."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("id"), idProperty(QStringLiteral("Id of the piece (see "
+                                                                                   "list_pieces)."))}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("id")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::deletePiece(arguments); }));
 
     const QJsonObject steps_schema{
         {QStringLiteral("type"), QStringLiteral("object")},

@@ -60,6 +60,7 @@ private slots:
     void deleteObjectRemovesUnusedObjects();
     void updateObjectChangesAndValidates();
     void variablesAreCreatedChangedAndDeleted();
+    void piecesAreCreatedChangedAndDeleted();
 
 private:
     QString     appBinary() const;

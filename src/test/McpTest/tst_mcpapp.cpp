@@ -574,3 +574,69 @@ void TST_McpApp::variablesAreCreatedChangedAndDeleted()
     QVERIFY(value_of(QStringLiteral("base_v")) < 0);
 }
 
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::piecesAreCreatedChangedAndDeleted()
+{
+    const int a = point(QStringLiteral("A")).value(QStringLiteral("id")).toInt();
+    const int b = point(QStringLiteral("B")).value(QStringLiteral("id")).toInt();
+    const int c = point(QStringLiteral("C")).value(QStringLiteral("id")).toInt();
+    const int top = ok(QStringLiteral("add_point"),
+                       QJsonObject{{QStringLiteral("type"), QStringLiteral("endLine")},
+                                   {QStringLiteral("name"), QStringLiteral("T")},
+                                   {QStringLiteral("base_point_id"), b},
+                                   {QStringLiteral("length"), QStringLiteral("8")},
+                                   {QStringLiteral("angle"), QStringLiteral("90")}})
+                        .value(QStringLiteral("id")).toInt();
+    QCOMPARE(ok(QStringLiteral("list_pieces")).value(QStringLiteral("pieces")).toArray().size(), 0);
+
+    // A right triangle with the legs 10 and 8 has the area 40 and the perimeter 10 + 8 + sqrt(164).
+    const QJsonObject piece = ok(QStringLiteral("add_piece"),
+                                 QJsonObject{{QStringLiteral("name"), QStringLiteral("Front")},
+                                             {QStringLiteral("nodes"), QJsonArray{a, b, top}}});
+    const int piece_id = piece.value(QStringLiteral("id")).toInt();
+    QVERIFY(piece_id > 0);
+    QVERIFY(isNear(piece.value(QStringLiteral("area")).toDouble(), 40.0));
+    QVERIFY(isNear(piece.value(QStringLiteral("perimeter")).toDouble(), 18.0 + std::sqrt(164.0)));
+    QCOMPARE(ok(QStringLiteral("list_pieces")).value(QStringLiteral("pieces")).toArray().size(), 1);
+
+    // Bad input creates nothing.
+    fails(QStringLiteral("add_piece"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Front")},
+                                                   {QStringLiteral("nodes"), QJsonArray{a, b, top}}});
+    fails(QStringLiteral("add_piece"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Line")},
+                                                   {QStringLiteral("nodes"), QJsonArray{a, b, c}}});
+    fails(QStringLiteral("add_piece"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Few")},
+                                                   {QStringLiteral("nodes"), QJsonArray{a, b}}});
+    fails(QStringLiteral("add_piece"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Twice")},
+                                                   {QStringLiteral("nodes"), QJsonArray{a, b, b}}});
+    fails(QStringLiteral("add_piece"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Unknown")},
+                                                   {QStringLiteral("nodes"), QJsonArray{a, b, 9999}}});
+    fails(QStringLiteral("add_piece"), QJsonObject{{QStringLiteral("nodes"), QJsonArray{a, b, top}}});
+    QCOMPARE(ok(QStringLiteral("list_pieces")).value(QStringLiteral("pieces")).toArray().size(), 1);
+
+    // Properties change; invalid ones are refused.
+    const QJsonObject changed = ok(QStringLiteral("update_piece"),
+                                   QJsonObject{{QStringLiteral("piece_id"), piece_id},
+                                               {QStringLiteral("name"), QStringLiteral("Back")},
+                                               {QStringLiteral("quantity"), 2},
+                                               {QStringLiteral("on_fold"), true}});
+    QCOMPARE(changed.value(QStringLiteral("name")).toString(), QStringLiteral("Back"));
+    QCOMPARE(changed.value(QStringLiteral("quantity")).toInt(), 2);
+    QVERIFY(changed.value(QStringLiteral("onFold")).toBool());
+    fails(QStringLiteral("update_piece"), QJsonObject{{QStringLiteral("piece_id"), piece_id}});
+    fails(QStringLiteral("update_piece"), QJsonObject{{QStringLiteral("piece_id"), piece_id},
+                                                      {QStringLiteral("quantity"), 0}});
+    fails(QStringLiteral("update_piece"), QJsonObject{{QStringLiteral("piece_id"), piece_id},
+                                                      {QStringLiteral("colour"), QStringLiteral("red")}});
+    fails(QStringLiteral("update_piece"), QJsonObject{{QStringLiteral("piece_id"), 9999},
+                                                      {QStringLiteral("name"), QStringLiteral("X")}});
+
+    // Delete; undo brings the piece back; redo deletes it again.
+    ok(QStringLiteral("delete_piece"), QJsonObject{{QStringLiteral("id"), piece_id}});
+    QCOMPARE(ok(QStringLiteral("list_pieces")).value(QStringLiteral("pieces")).toArray().size(), 0);
+    fails(QStringLiteral("delete_piece"), QJsonObject{{QStringLiteral("id"), piece_id}});
+    ok(QStringLiteral("undo"));
+    QCOMPARE(ok(QStringLiteral("list_pieces")).value(QStringLiteral("pieces")).toArray().size(), 1);
+    ok(QStringLiteral("redo"));
+    QCOMPARE(ok(QStringLiteral("list_pieces")).value(QStringLiteral("pieces")).toArray().size(), 0);
+}
+
