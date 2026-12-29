@@ -93,6 +93,7 @@ bool TST_McpApp::startApp()
         environment.insert(QStringLiteral("SEAMLY_MCP"), QStringLiteral("1"));
         environment.insert(QStringLiteral("SEAMLY_MCP_PORT"), QString::number(m_port));
         environment.insert(QStringLiteral("SEAMLY_MCP_TOKEN"), m_token);
+        environment.insert(QStringLiteral("SEAMLY_MCP_INSTANCE_DIR"), m_data_dir.path() + QStringLiteral("/windows"));
         environment.insert(QStringLiteral("SEAMLY_MCP_ASSUME_YES"), QStringLiteral("1"));   // no dialog to click
         environment.insert(QStringLiteral("LANG"), QStringLiteral("C"));
         environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
@@ -1258,3 +1259,69 @@ void TST_McpApp::updateObjectChangesEveryPointType()
     refused(normal, args({{"length", "nonsense"}}));
 }
 
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::aSecondWindowIsReachedThroughTheFirst()
+{
+    // A second program on the same public port cannot become the hub; its own private server is found through
+    // the instance directory, and the first window routes to it.
+    QTemporaryDir second_data;
+    QVERIFY(second_data.isValid());
+    const QString pattern = m_work_dir.path() + QStringLiteral("/second.sm2d");
+    QVERIFY(QFile::copy(QStringLiteral(SRCDIR) + QStringLiteral("tst_mcpapp/blank.sm2d"), pattern));
+    QDir().mkpath(second_data.path() + QStringLiteral("/settings/Seamly2DTeam"));
+    QDir().mkpath(second_data.path() + QStringLiteral("/logs/seamly2d"));
+    QSettings settings(second_data.path() + QStringLiteral("/settings/Seamly2DTeam/qt6_seamly2d.ini"),
+                       QSettings::IniFormat);
+    settings.setValue(QStringLiteral("configuration/showWelcome"), true);
+    settings.sync();
+    QProcessEnvironment environment = m_app->processEnvironment();
+    environment.insert(QStringLiteral("SEAMLY_DATA_DIR"), second_data.path());
+    QProcess second;
+    second.setProcessEnvironment(environment);
+    second.setWorkingDirectory(m_work_dir.path());
+    second.start(appBinary(), QStringList{pattern});
+    QVERIFY(second.waitForStarted(20000));
+
+    QJsonArray windows;
+    bool is_listed = false;   // the record follows the loaded file within a tick
+    for (int i = 0; i < startup_attempts && !is_listed; ++i)
+    {
+        const QJsonObject result = tool(QStringLiteral("list_patterns"), QJsonObject(), probe_timeout_ms);
+        QString text;
+        textOf(result, text);
+        const int start = text.indexOf(QStringLiteral("[{"));   // the list is serialised into the text
+        windows = start < 0 ? QJsonArray() : QJsonDocument::fromJson(text.mid(start).toUtf8()).array();
+        is_listed = windows.size() == 2 && text.contains(QStringLiteral("second.sm2d"));
+        QTest::qWait(500);
+    }
+    QCOMPARE(windows.size(), 2);
+    QVERIFY(is_listed);
+
+    const QJsonObject info = ok(QStringLiteral("get_pattern_info"),
+                                QJsonObject{{QStringLiteral("pattern"), QStringLiteral("second.sm2d")}});
+    QVERIFY(info.value(QStringLiteral("file")).toString().endsWith(QStringLiteral("second.sm2d")));
+    // Earlier tests may have renamed the first window's file: ask for it by id.
+    QJsonObject first_window;
+    for (const QJsonValue &value : windows)
+    {
+        if (!value.toObject().value(QStringLiteral("file")).toString().endsWith(QStringLiteral("second.sm2d")))
+        {
+            first_window = value.toObject();
+        }
+    }
+    const QJsonObject first_info = ok(QStringLiteral("get_pattern_info"),
+                                      QJsonObject{{QStringLiteral("pattern"),
+                                                   QString::number(static_cast<qint64>(
+                                                       first_window.value(QStringLiteral("id")).toDouble()))}});
+    QCOMPARE(first_info.value(QStringLiteral("file")).toString(),
+             first_window.value(QStringLiteral("file")).toString());
+    fails(QStringLiteral("get_pattern_info"), QJsonObject{{QStringLiteral("pattern"), QStringLiteral("nothing")}});
+
+    second.terminate();
+    if (!second.waitForFinished(5000))
+    {
+        second.kill();
+        second.waitForFinished(5000);
+    }
+}

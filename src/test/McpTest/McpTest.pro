@@ -30,11 +30,13 @@ OBJECTS_DIR = obj
 
 SOURCES += \
     main.cpp \
+    tst_mcprouter.cpp \
     tst_mcpserver.cpp \
     tst_mcpapp.cpp
 
 HEADERS += \
     mcptestclient.h \
+    tst_mcprouter.h \
     tst_mcpserver.h \
     tst_mcpapp.h
 

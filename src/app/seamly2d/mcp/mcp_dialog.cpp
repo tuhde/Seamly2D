@@ -108,14 +108,7 @@ void McpDialog::newToken()
 //---------------------------------------------------------------------------------------------------------------------
 void McpDialog::refresh()
 {
-    if (m_integration->isRunning())
-    {
-        m_status->setText(tr("listening on port %1").arg(m_integration->port()));
-    }
-    else
-    {
-        m_status->setText(m_integration->lastError().isEmpty() ? tr("off") : m_integration->lastError());
-    }
+    m_status->setText(m_integration->statusText());
     m_token->setText(m_integration->token());
     m_config->setPlainText(m_integration->clientConfig());
 }

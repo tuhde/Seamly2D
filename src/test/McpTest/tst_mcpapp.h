@@ -71,6 +71,8 @@ private slots:
     void measurementsAreCreatedAttachedAndChanged();
     void addPointsOfEveryType();
     void updateObjectChangesEveryPointType();
+    /// Starts a second window; keep it the last test, the new window becomes the one used last.
+    void aSecondWindowIsReachedThroughTheFirst();
 
 private:
     QString     appBinary() const;

@@ -27,18 +27,28 @@
 #ifndef MCP_INTEGRATION_H
 #define MCP_INTEGRATION_H
 
+#include <QList>
 #include <QObject>
 #include <QString>
+#include <QTimer>
+#include <memory>
 
+#include "../../../libs/vmcp/mcpinstances.h"
 #include "../../../libs/vmcp/mcptoolregistry.h"
 
+class McpRouter;
 class McpServer;
 class QMainWindow;
 
-/// Owns the MCP server and its tools and adds the "MCP server" entry to the View menu.
+/// Owns the MCP servers and the tools and adds the "MCP server" entry to the View menu.
 ///
 /// The feature is opt-in: nothing listens unless the user switches it on in the dialog (or a test hook forces it).
 /// The class only uses the application's public interface; the main window knows nothing about it.
+///
+/// Every Seamly2D window is its own process, but a client is configured with one URL and one token only. So each
+/// window runs a private server (random port, reached only by the other windows) and tries to also own the public
+/// port. The window that gets it is the hub: it answers the clients and routes every tool call to the window the
+/// client means (see McpRouter). When the hub window closes, another window takes the public port over.
 class McpIntegration : public QObject
 {
     Q_OBJECT
@@ -50,16 +60,25 @@ public:
     explicit McpIntegration(QMainWindow *window);
     ~McpIntegration() override;
 
-    /// Starts listening on the saved port. Returns false (see `lastError`) when that fails.
+    /// Starts this window's server and tries to become the hub on the saved port. Returns false (see `lastError`)
+    /// when the window's own server cannot start.
     bool    start();
 
     /// Stops listening.
     void    stop();
 
     bool    isRunning() const;
+    /// True when this window owns the public port and answers the clients.
+    bool    isHub() const;
+    /// The public port the clients connect to (the saved one until a window owns it).
     quint16 port() const;
     QString token() const;
     QString lastError() const;
+    /// Short text for the dialog: where the clients connect, or why they cannot.
+    QString statusText() const;
+
+    /// All open Seamly2D windows that run the server (this one included).
+    QList<McpInstance> windows() const;
 
     /// Saved settings. The port applies at the next start.
     bool    isEnabled() const;
@@ -74,19 +93,37 @@ public:
     QString clientConfig() const;
 
 signals:
-    /// The server started or stopped.
+    /// The servers started or stopped, or the open windows changed.
     void stateChanged();
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
     void showDialog();
+    void tick();
 
 private:
     void addMenuEntry();
+    void ensureToken();
+    void adoptSavedToken();
+    void tryBecomeHub();
+    void publishWindow();
 
-    QMainWindow *m_window;
-    McpToolRegistry m_registry;
-    McpServer   *m_server;
-    QString      m_last_error;
+    QMainWindow         *m_window;
+    McpToolRegistry      m_registry;       ///< the tools of this window
+    McpServer           *m_server;         ///< private port: reached by the hub only
+    McpToolRegistry      m_hub_registry;   ///< the tools of m_registry plus `pattern` routing
+    McpServer           *m_hub_server;     ///< public port: the clients
+    McpInstanceRegistry  m_instances;
+    std::unique_ptr<McpRouter> m_router;
+    QTimer               m_timer;
+    QString              m_last_error;
+    qint64               m_last_activated = 0;
+    quint16              m_public_port = 0;
+    bool                 m_is_running = false;
+    bool                 m_is_token_forced = false;
+    QList<McpInstance>   m_known_windows;
 };
 
 #endif // MCP_INTEGRATION_H

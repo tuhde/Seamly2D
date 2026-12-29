@@ -24,6 +24,7 @@
 #include <QtTest>
 
 #include "tst_mcpapp.h"
+#include "tst_mcprouter.h"
 #include "tst_mcpserver.h"
 
 int main(int argc, char *argv[])
@@ -32,6 +33,10 @@ int main(int argc, char *argv[])
     int status = 0;
     {
         TST_McpServer test;
+        status |= QTest::qExec(&test, argc, argv);
+    }
+    {
+        TST_McpRouter test;
         status |= QTest::qExec(&test, argc, argv);
     }
     {
