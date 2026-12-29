@@ -63,6 +63,7 @@
 #include "../../../libs/vtools/tools/drawTools/toolcurve/vtoolsplinepath.h"
 #include "../../../libs/vtools/tools/drawTools/vtoolline.h"
 #include "../../../libs/vtools/undocommands/deltool.h"
+#include "../../../libs/vtools/undocommands/savetooloptions.h"
 #include "../../../libs/vwidgets/vmaingraphicsscene.h"
 
 namespace
@@ -1320,6 +1321,298 @@ McpToolResult PatternEditor::deleteObject(const QJsonObject &arguments)
     return result;
 }
 
+namespace
+{
+/// What kind of value an editable attribute holds.
+enum class AttrKind { Text, Formula, Reference };
+
+/// One argument of `update_object`: the tool argument, the attribute it sets in the pattern file and its kind.
+struct EditableAttr
+{
+    const char *argument;
+    const char *attribute;
+    AttrKind    kind;
+};
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The attributes that `update_object` may change, per element type (point type or "line").
+QVector<EditableAttr> editableAttributes(const QDomElement &element)
+{
+    QVector<EditableAttr> attributes;
+    const QString type = element.attribute(AttrType);
+    if (element.tagName() == QLatin1String("line"))
+    {
+        attributes = {{"first_point_id", "firstPoint", AttrKind::Reference},
+                      {"second_point_id", "secondPoint", AttrKind::Reference}};
+    }
+    else if (element.tagName() == QLatin1String("point") && type == VToolEndLine::ToolType)
+    {
+        attributes = {{"name", "name", AttrKind::Text}, {"length", "length", AttrKind::Formula},
+                      {"angle", "angle", AttrKind::Formula}, {"base_point_id", "basePoint", AttrKind::Reference}};
+    }
+    else if (element.tagName() == QLatin1String("point") && type == VToolAlongLine::ToolType)
+    {
+        attributes = {{"name", "name", AttrKind::Text}, {"length", "length", AttrKind::Formula},
+                      {"base_point_id", "firstPoint", AttrKind::Reference},
+                      {"second_point_id", "secondPoint", AttrKind::Reference}};
+    }
+    return attributes;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Position of the element with `id` in the calculation section, or -1.
+int elementIndex(const QDomElement &calculation, quint32 id)
+{
+    int index = 0;
+    int found = -1;
+    for (QDomNode node = calculation.firstChild(); !node.isNull() && found < 0; node = node.nextSibling(), ++index)
+    {
+        const QDomElement element = node.toElement();
+        if (!element.isNull() && element.attribute(QStringLiteral("id")).toUInt() == id)
+        {
+            found = index;
+        }
+    }
+    return found;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The first attribute (other than the name) of an object in the section whose formula mentions the point name
+/// `name` as part of a derived variable (Line_A_B, AngleLine_A_B, ...); empty if there is none.
+QString formulaUsingName(const QDomElement &calculation, const QString &name)
+{
+    const QString escaped = QRegularExpression::escape(name);
+    const QRegularExpression used_in_formula(
+        QStringLiteral("(_%1(?![A-Za-z0-9]))|((?<![A-Za-z0-9])%1_)").arg(escaped));
+    QString found;
+    for (QDomNode node = calculation.firstChild(); !node.isNull() && found.isEmpty(); node = node.nextSibling())
+    {
+        const QDomElement other = node.toElement();
+        const QDomNamedNodeMap attributes = other.attributes();
+        for (int i = 0; !other.isNull() && i < attributes.count() && found.isEmpty(); ++i)
+        {
+            const QDomAttr attribute = attributes.item(i).toAttr();
+            if (attribute.name() != QLatin1String("name") && attribute.value().contains(used_in_formula))
+            {
+                found = QStringLiteral("%1=\"%2\"").arg(attribute.name(), attribute.value());
+            }
+        }
+    }
+    return found;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Checks a new name and stores it in `changes`; sets `error` when it is empty, taken or used by a formula.
+void checkNewName(const QDomElement &calculation, const QDomElement &old_element, const QString &argument,
+                  const QJsonValue &raw, QMap<QString, QString> &changes, QString &error)
+{
+    const QString text = raw.toString().trimmed();
+    const QString old_name = old_element.attribute(QStringLiteral("name"));
+    if (text.isEmpty())
+    {
+        error = QStringLiteral("'%1' must not be empty.").arg(argument);
+    }
+    else if (text != old_name && !VContainer::IsUnique(text))
+    {
+        error = QStringLiteral("The name \"%1\" is already used.").arg(text);
+    }
+    else
+    {
+        // Formulas refer to derived variables by point name (e.g. Line_A_B); renaming would break them.
+        const QString user = text != old_name ? formulaUsingName(calculation, old_name) : QString();
+        if (!user.isEmpty())
+        {
+            error = QStringLiteral("Renaming would break a formula that refers to \"%1\" (%2).").arg(old_name, user);
+        }
+        else
+        {
+            changes.insert(QStringLiteral("name"), text);
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Checks a reference to another point and stores it in `changes`. An object may only use objects that come before
+/// it; a later one would be a circular dependency.
+void checkNewReference(const PatternContext &context, const QDomElement &calculation, quint32 id,
+                       const EditableAttr &attribute, const QJsonObject &arguments,
+                       QMap<QString, QString> &changes, QString &error)
+{
+    quint32 reference = NULL_ID;
+    if (pointArg(context, arguments, attribute.argument, reference, error))
+    {
+        if (reference == id)
+        {
+            error = QStringLiteral("'%1' cannot refer to the object itself.").arg(QLatin1String(attribute.argument));
+        }
+        else if (elementIndex(calculation, reference) < 0 || elementIndex(calculation, reference)
+                                                                  >= elementIndex(calculation, id))
+        {
+            error = QStringLiteral("'%1' = %2 comes after object %3; an object can only refer to earlier objects.")
+                        .arg(QLatin1String(attribute.argument)).arg(reference).arg(id);
+        }
+        else
+        {
+            changes.insert(QLatin1String(attribute.attribute), QString::number(reference));
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Checks a new formula and stores it in `changes`. In the length of an alongLine point "CurrentLength" is valid, for
+/// the points the point will have after the change.
+void checkNewFormula(const PatternContext &context, const QDomElement &old_element, const EditableAttr &attribute,
+                     const QJsonObject &arguments, QMap<QString, QString> &changes, QString &error)
+{
+    const QString formula = formulaArg(arguments, attribute.argument);
+    QHash<QString, QSharedPointer<VInternalVariable>> scope = *context.data->DataVariables();
+    if (old_element.attribute(AttrType) == VToolAlongLine::ToolType)
+    {
+        const quint32 first = arguments.contains(QStringLiteral("base_point_id"))
+                                  ? static_cast<quint32>(arguments.value(QStringLiteral("base_point_id")).toDouble())
+                                  : old_element.attribute(AttrFirstPoint).toUInt();
+        const quint32 second = arguments.contains(QStringLiteral("second_point_id"))
+                                   ? static_cast<quint32>(arguments.value(QStringLiteral("second_point_id")).toDouble())
+                                   : old_element.attribute(AttrSecondPoint).toUInt();
+        try
+        {
+            const QSharedPointer<VPointF> first_point = context.data->GeometricObject<VPointF>(first);
+            const QSharedPointer<VPointF> second_point = context.data->GeometricObject<VPointF>(second);
+            scope.insert(currentLength,
+                         QSharedPointer<VInternalVariable>(new VLengthLine(first_point.data(), first,
+                                                                           second_point.data(), second,
+                                                                           *context.data->GetPatternUnit())));
+        }
+        catch (const VException &)
+        {
+            // Reported by the reference checks of the same call.
+        }
+    }
+    if (checkFormula(scope, QLatin1String(attribute.argument), formula, error))
+    {
+        changes.insert(QLatin1String(attribute.attribute), formula);
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Validates all arguments of an `update_object` call against the editable attributes. Fills `changes` (attribute ->
+/// new value); sets `error` and leaves the pattern untouched when anything is wrong.
+void collectChanges(const PatternContext &context, const QDomElement &calculation, const QDomElement &old_element,
+                    quint32 id, const QJsonObject &arguments, QMap<QString, QString> &changes, QString &error)
+{
+    const QVector<EditableAttr> editable = editableAttributes(old_element);
+    QStringList known;
+    for (const EditableAttr &attribute : editable)
+    {
+        known << QLatin1String(attribute.argument);
+    }
+    if (editable.isEmpty())
+    {
+        error = QStringLiteral("Objects of this kind cannot be changed with this tool.");
+    }
+    // Unknown arguments are an error: a typo must not be silently ignored.
+    for (auto it = arguments.constBegin(); it != arguments.constEnd() && error.isEmpty(); ++it)
+    {
+        if (it.key() != QLatin1String("id") && !known.contains(it.key()))
+        {
+            error = QStringLiteral("'%1' cannot be changed on this object. Changeable: %2.")
+                        .arg(it.key(), known.join(QStringLiteral(", ")));
+        }
+    }
+    for (int i = 0; i < editable.size() && error.isEmpty(); ++i)
+    {
+        const EditableAttr &attribute = editable.at(i);
+        if (arguments.contains(QLatin1String(attribute.argument)))
+        {
+            switch (attribute.kind)
+            {
+                case AttrKind::Text:
+                    checkNewName(calculation, old_element, QLatin1String(attribute.argument),
+                                 arguments.value(QLatin1String(attribute.argument)), changes, error);
+                    break;
+                case AttrKind::Formula:
+                    checkNewFormula(context, old_element, attribute, arguments, changes, error);
+                    break;
+                case AttrKind::Reference:
+                    checkNewReference(context, calculation, id, attribute, arguments, changes, error);
+                    break;
+            }
+        }
+    }
+    if (error.isEmpty() && changes.isEmpty())
+    {
+        error = QStringLiteral("Nothing to change: give at least one of: %1.").arg(known.join(QStringLiteral(", ")));
+    }
+}
+} // namespace
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::updateObject(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    const PatternContext context = currentContext(true);
+    QString error = context.error;
+    const quint32 id = error.isEmpty() ? objectIdArg(arguments, QStringLiteral("change"), error) : NULL_ID;
+    QDomElement calculation;
+    QDomElement old_element;
+    if (error.isEmpty() && !context.doc->getActiveNodeElement(VAbstractPattern::TagCalculation, calculation))
+    {
+        error = QStringLiteral("The active draft block has no calculation section.");
+    }
+    else if (error.isEmpty())
+    {
+        old_element = findElement(calculation, id);
+        if (old_element.isNull())
+        {
+            error = QStringLiteral("No object with id %1 in the active draft block (see list_objects).").arg(id);
+        }
+    }
+
+    QMap<QString, QString> changes;   // attribute -> new value
+    if (error.isEmpty())
+    {
+        collectChanges(context, calculation, old_element, id, arguments, changes, error);
+    }
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else
+    {
+        // Same undo command as the tool dialogs use.
+        QDomElement new_element = old_element.cloneNode().toElement();
+        for (auto it = changes.constBegin(); it != changes.constEnd(); ++it)
+        {
+            context.doc->SetAttribute(new_element, it.key(), it.value());
+        }
+        const QString label = old_element.attribute(QStringLiteral("name")).isEmpty()
+                                  ? old_element.tagName() : old_element.attribute(QStringLiteral("name"));
+        QUndoStack *stack = qApp->getUndoStack();
+        stack->beginMacro(QObject::tr("MCP: change %1").arg(label));
+        SaveToolOptions *save = new SaveToolOptions(old_element, new_element, context.doc, id);
+        QObject::connect(save, &SaveToolOptions::NeedLiteParsing, context.doc, &VAbstractPattern::LiteParseTree);
+        stack->push(save);
+        stack->endMacro();
+
+        QJsonObject details{{QStringLiteral("id"), static_cast<qint64>(id)}};
+        try
+        {
+            if (context.data->GetGObject(id)->getType() == GOType::Point)
+            {
+                details = pointJson(id, *context.data->GeometricObject<VPointF>(id));
+            }
+        }
+        catch (const VException &)
+        {
+            // Objects without a position (lines) are reported by id only.
+        }
+        result = McpToolResult::ok(QStringLiteral("Changed %1 (id %2). Undo restores the old values.")
+                                       .arg(label).arg(id),
+                                   details);
+    }
+    return result;
+}
+
 //---------------------------------------------------------------------------------------------------------------------
 McpToolResult PatternEditor::undoRedo(const QJsonObject &arguments, bool undo)
 {
@@ -1557,6 +1850,33 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
                                                                                    "list_objects)."))}}},
                     {QStringLiteral("required"), QJsonArray{QStringLiteral("id")}}},
         [](const QJsonObject &arguments) { return PatternEditor::deleteObject(arguments); }));
+
+    QJsonObject update_properties;
+    update_properties.insert(QStringLiteral("id"), idProperty(QStringLiteral("Id of the object to change (see "
+                                                                             "list_objects).")));
+    update_properties.insert(QStringLiteral("name"), stringProperty(QStringLiteral("New point name.")));
+    update_properties.insert(QStringLiteral("length"),
+                             stringProperty(QStringLiteral("New length, number or formula (alongLine: "
+                                                           "'CurrentLength' may be used).")));
+    update_properties.insert(QStringLiteral("angle"),
+                             stringProperty(QStringLiteral("endLine: new angle, number or formula in degrees.")));
+    update_properties.insert(QStringLiteral("base_point_id"),
+                             idProperty(QStringLiteral("endLine/alongLine: new base point.")));
+    update_properties.insert(QStringLiteral("second_point_id"),
+                             idProperty(QStringLiteral("alongLine: new second point; line: new second point.")));
+    update_properties.insert(QStringLiteral("first_point_id"), idProperty(QStringLiteral("line: new first point.")));
+    registry.registerTool(editingTool(
+        QStringLiteral("update_object"),
+        QStringLiteral("Changes one object of the active draft block, as the tool dialogs do; it is one undo step and "
+                       "everything that depends on it follows. Give 'id' and only the properties to change. endLine "
+                       "point: name, length, angle, base_point_id. alongLine point: name, length, base_point_id, "
+                       "second_point_id. line: first_point_id, second_point_id. A reference may only point at an "
+                       "earlier object (no circular dependencies); a point cannot be renamed while a formula uses "
+                       "its name. Errors leave the pattern unchanged."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"), update_properties},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("id")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::updateObject(arguments); }));
 
     const QJsonObject steps_schema{
         {QStringLiteral("type"), QStringLiteral("object")},

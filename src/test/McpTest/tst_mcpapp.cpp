@@ -457,3 +457,65 @@ void TST_McpApp::deleteObjectRemovesUnusedObjects()
     ok(QStringLiteral("redo"));
     QCOMPARE(ok(QStringLiteral("list_objects")).value(QStringLiteral("total")).toInt(), before);
 }
+
+namespace
+{
+/// Arguments of an `update_object` call that sets one property of the object `id`.
+QJsonObject change(int id, const char *key, const QJsonValue &value)
+{
+    return QJsonObject{{QStringLiteral("id"), id}, {QLatin1String(key), value}};
+}
+} // namespace
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::updateObjectChangesAndValidates()
+{
+    const QJsonObject a = point(QStringLiteral("A"));
+    const int a_id = a.value(QStringLiteral("id")).toInt();
+    const int e_id = ok(QStringLiteral("add_point"),
+                        QJsonObject{{QStringLiteral("type"), QStringLiteral("endLine")},
+                                    {QStringLiteral("name"), QStringLiteral("E")},
+                                    {QStringLiteral("base_point_id"), a_id},
+                                    {QStringLiteral("length"), QStringLiteral("4")},
+                                    {QStringLiteral("angle"), QStringLiteral("0")}})
+                         .value(QStringLiteral("id")).toInt();
+    const int f_id = ok(QStringLiteral("add_point"),
+                        QJsonObject{{QStringLiteral("type"), QStringLiteral("endLine")},
+                                    {QStringLiteral("name"), QStringLiteral("F")},
+                                    {QStringLiteral("base_point_id"), e_id},
+                                    {QStringLiteral("length"), QStringLiteral("1")},
+                                    {QStringLiteral("angle"), QStringLiteral("0")}})
+                         .value(QStringLiteral("id")).toInt();
+
+    // The change moves the point and everything that depends on it.
+    const QJsonObject changed = ok(QStringLiteral("update_object"),
+                                   change(e_id, "length", QStringLiteral("6")));
+    QVERIFY(isNear(changed.value(QStringLiteral("x")).toDouble() - a.value(QStringLiteral("x")).toDouble(), 6.0));
+    QVERIFY(isNear(point(QStringLiteral("F")).value(QStringLiteral("x")).toDouble()
+                       - a.value(QStringLiteral("x")).toDouble(), 7.0));
+    ok(QStringLiteral("update_object"), change(e_id, "name", QStringLiteral("E2")));
+    QVERIFY(!point(QStringLiteral("E2")).isEmpty());
+    QVERIFY(point(QStringLiteral("E")).isEmpty());
+
+    // Bad input is refused and changes nothing.
+    fails(QStringLiteral("update_object"), QJsonObject{{QStringLiteral("id"), e_id}});
+    fails(QStringLiteral("update_object"), change(e_id, "colour", QStringLiteral("red")));
+    fails(QStringLiteral("update_object"), change(e_id, "name", QStringLiteral("A")));
+    fails(QStringLiteral("update_object"), change(e_id, "name", QStringLiteral("")));
+    fails(QStringLiteral("update_object"), change(e_id, "length", QStringLiteral("2*(")));
+    fails(QStringLiteral("update_object"), change(e_id, "base_point_id", e_id));
+    fails(QStringLiteral("update_object"), change(e_id, "base_point_id", f_id));
+    fails(QStringLiteral("update_object"), change(a_id, "name", QStringLiteral("Z")));
+    fails(QStringLiteral("update_object"), change(9999, "length", QStringLiteral("1")));
+    QVERIFY(isNear(point(QStringLiteral("E2")).value(QStringLiteral("x")).toDouble()
+                       - a.value(QStringLiteral("x")).toDouble(), 6.0));
+
+    // Undo restores the old name and then the old length; redo repeats both.
+    ok(QStringLiteral("undo"), QJsonObject{{QStringLiteral("steps"), 2}});
+    QVERIFY(isNear(point(QStringLiteral("E")).value(QStringLiteral("x")).toDouble()
+                       - a.value(QStringLiteral("x")).toDouble(), 4.0));
+    ok(QStringLiteral("redo"), QJsonObject{{QStringLiteral("steps"), 2}});
+    QVERIFY(isNear(point(QStringLiteral("E2")).value(QStringLiteral("x")).toDouble()
+                       - a.value(QStringLiteral("x")).toDouble(), 6.0));
+}
+

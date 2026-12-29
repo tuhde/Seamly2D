@@ -58,6 +58,7 @@ private slots:
     void curveToolsRejectBadInput();
     void undoAndRedoStepThroughTheStack();
     void deleteObjectRemovesUnusedObjects();
+    void updateObjectChangesAndValidates();
 
 private:
     QString     appBinary() const;
