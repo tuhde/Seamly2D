@@ -719,3 +719,115 @@ void TST_McpApp::pieceDetailsGrainlineAnchorAndInternalPath()
     QCOMPARE(piece().value(QStringLiteral("internalPaths")).toInt(), 1);
 }
 
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::notchesCornersAndLabels()
+{
+    const int a = point(QStringLiteral("A")).value(QStringLiteral("id")).toInt();
+    const int c = point(QStringLiteral("C")).value(QStringLiteral("id")).toInt();
+    int piece_id = 0;
+    const QJsonArray all = ok(QStringLiteral("list_pieces")).value(QStringLiteral("pieces")).toArray();
+    for (const QJsonValue &entry : all)
+    {
+        if (entry.toObject().value(QStringLiteral("name")).toString() == QStringLiteral("Detail"))
+        {
+            piece_id = entry.toObject().value(QStringLiteral("id")).toInt();
+        }
+    }
+    QVERIFY(piece_id > 0);
+    const auto piece = [this, piece_id]()
+    {
+        QJsonObject found;
+        const QJsonArray pieces = ok(QStringLiteral("list_pieces")).value(QStringLiteral("pieces")).toArray();
+        for (const QJsonValue &entry : pieces)
+        {
+            if (entry.toObject().value(QStringLiteral("id")).toInt() == piece_id)
+            {
+                found = entry.toObject();
+            }
+        }
+        return found;
+    };
+    const auto args = [piece_id](int point_id)
+    {
+        return QJsonObject{{QStringLiteral("piece_id"), piece_id}, {QStringLiteral("point_id"), point_id}};
+    };
+
+    // Notches: added with defaults, changed, removed; only outline points can have one.
+    QCOMPARE(piece().value(QStringLiteral("notches")).toArray().size(), 0);
+    ok(QStringLiteral("set_notch"), args(a));
+    QCOMPARE(piece().value(QStringLiteral("notches")).toArray().size(), 1);
+    QJsonObject two_marks = args(a);
+    two_marks.insert(QStringLiteral("type"), QStringLiteral("t"));
+    two_marks.insert(QStringLiteral("count"), 2);
+    ok(QStringLiteral("set_notch"), two_marks);
+    const QJsonObject notch = piece().value(QStringLiteral("notches")).toArray().at(0).toObject();
+    QCOMPARE(notch.value(QStringLiteral("type")).toString(), QStringLiteral("t"));
+    QCOMPARE(notch.value(QStringLiteral("count")).toInt(), 2);
+    fails(QStringLiteral("set_notch"), args(c));
+    QJsonObject bad = args(a);
+    bad.insert(QStringLiteral("type"), QStringLiteral("zigzag"));
+    fails(QStringLiteral("set_notch"), bad);
+    bad = args(a);
+    bad.insert(QStringLiteral("count"), 4);
+    fails(QStringLiteral("set_notch"), bad);
+    bad = args(a);
+    bad.insert(QStringLiteral("length"), -1);
+    fails(QStringLiteral("set_notch"), bad);
+    QJsonObject removal = args(a);
+    removal.insert(QStringLiteral("notch"), false);
+    ok(QStringLiteral("set_notch"), removal);
+    QCOMPARE(piece().value(QStringLiteral("notches")).toArray().size(), 0);
+
+    // Seam allowance corners need a seam allowance.
+    QJsonObject corner = args(a);
+    corner.insert(QStringLiteral("corner"), QStringLiteral("intersection"));
+    corner.insert(QStringLiteral("width_before"), QStringLiteral("2"));
+    fails(QStringLiteral("set_corner"), corner);
+    ok(QStringLiteral("update_piece"), QJsonObject{{QStringLiteral("piece_id"), piece_id},
+                                                   {QStringLiteral("seam_allowance"), true},
+                                                   {QStringLiteral("seam_allowance_width"), QStringLiteral("1")}});
+    ok(QStringLiteral("set_corner"), corner);
+    const QJsonObject changed = piece().value(QStringLiteral("corners")).toArray().at(0).toObject();
+    QCOMPARE(changed.value(QStringLiteral("corner")).toString(), QStringLiteral("intersection"));
+    QCOMPARE(changed.value(QStringLiteral("widthBefore")).toString(), QStringLiteral("2"));
+    QCOMPARE(changed.value(QStringLiteral("widthAfter")).toString(), QStringLiteral("default"));
+    fails(QStringLiteral("set_corner"), args(a));
+    bad = args(a);
+    bad.insert(QStringLiteral("corner"), QStringLiteral("round"));
+    fails(QStringLiteral("set_corner"), bad);
+    bad = args(a);
+    bad.insert(QStringLiteral("width_after"), QStringLiteral("-1"));
+    fails(QStringLiteral("set_corner"), bad);
+    bad = args(a);
+    bad.insert(QStringLiteral("colour"), QStringLiteral("red"));
+    fails(QStringLiteral("set_corner"), bad);
+    fails(QStringLiteral("set_corner"), args(c));
+
+    // Labels: switched on with a size and a position; bad input is refused.
+    QJsonObject label{{QStringLiteral("piece_id"), piece_id}, {QStringLiteral("visible"), true},
+                      {QStringLiteral("width"), QStringLiteral("6")}, {QStringLiteral("height"), QStringLiteral("3")},
+                      {QStringLiteral("font_size"), 14}, {QStringLiteral("x"), QStringLiteral("3")},
+                      {QStringLiteral("y"), QStringLiteral("2")}};
+    ok(QStringLiteral("set_label"), label);
+    const QJsonObject shown = piece().value(QStringLiteral("labels")).toObject().value(QStringLiteral("piece"))
+                                  .toObject();
+    QVERIFY(shown.value(QStringLiteral("visible")).toBool());
+    QCOMPARE(shown.value(QStringLiteral("fontSize")).toInt(), 14);
+    QVERIFY(isNear(shown.value(QStringLiteral("x")).toDouble(), 3.0));
+    QVERIFY(isNear(shown.value(QStringLiteral("y")).toDouble(), 2.0));
+    QVERIFY(!piece().value(QStringLiteral("labels")).toObject().value(QStringLiteral("pattern")).toObject()
+                 .value(QStringLiteral("visible")).toBool());
+    bad = QJsonObject{{QStringLiteral("piece_id"), piece_id}, {QStringLiteral("font_size"), 2}};
+    fails(QStringLiteral("set_label"), bad);
+    bad = QJsonObject{{QStringLiteral("piece_id"), piece_id}, {QStringLiteral("width"), QStringLiteral("0")}};
+    fails(QStringLiteral("set_label"), bad);
+    bad = QJsonObject{{QStringLiteral("piece_id"), piece_id}, {QStringLiteral("label"), QStringLiteral("other")}};
+    fails(QStringLiteral("set_label"), bad);
+    bad = QJsonObject{{QStringLiteral("piece_id"), piece_id}, {QStringLiteral("colour"), QStringLiteral("red")}};
+    fails(QStringLiteral("set_label"), bad);
+    ok(QStringLiteral("undo"));
+    QVERIFY(!piece().value(QStringLiteral("labels")).toObject().value(QStringLiteral("piece")).toObject()
+                 .value(QStringLiteral("visible")).toBool());
+    ok(QStringLiteral("redo"));
+}
+

@@ -62,6 +62,7 @@ private slots:
     void variablesAreCreatedChangedAndDeleted();
     void piecesAreCreatedChangedAndDeleted();
     void pieceDetailsGrainlineAnchorAndInternalPath();
+    void notchesCornersAndLabels();
 
 private:
     QString     appBinary() const;

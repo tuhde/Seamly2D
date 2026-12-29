@@ -84,6 +84,15 @@ public:
     /// Tool `add_internal_path`: adds a line inside a piece through points, curves and arcs as one undo step.
     static McpToolResult addInternalPath(const QJsonObject &arguments);
 
+    /// Tool `set_notch`: adds, changes or removes a notch at a point of a piece's outline as one undo step.
+    static McpToolResult setNotch(const QJsonObject &arguments);
+
+    /// Tool `set_corner`: changes the seam allowance at a point of a piece's outline as one undo step.
+    static McpToolResult setCorner(const QJsonObject &arguments);
+
+    /// Tool `set_label`: shows, hides, resizes or moves a label of a piece as one undo step.
+    static McpToolResult setLabel(const QJsonObject &arguments);
+
     /// Tool `delete_piece`: deletes a piece as one undo step.
     static McpToolResult deletePiece(const QJsonObject &arguments);
 

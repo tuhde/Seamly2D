@@ -2024,6 +2024,108 @@ double polygonPerimeter(const QVector<QPointF> &points)
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+/// Names used for the notch types in the tools; the index is the NotchType value.
+const QStringList notch_types{QStringLiteral("slit"), QStringLiteral("t"), QStringLiteral("v_internal"),
+                              QStringLiteral("v_external"), QStringLiteral("u"), QStringLiteral("castle"),
+                              QStringLiteral("diamond")};
+const QStringList notch_sub_types{QStringLiteral("straightforward"), QStringLiteral("bisector"),
+                                  QStringLiteral("intersection")};
+const QStringList corner_types{QStringLiteral("by_length"), QStringLiteral("intersection"),
+                               QStringLiteral("first_edge_symmetry"), QStringLiteral("second_edge_symmetry"),
+                               QStringLiteral("first_edge_right_angle"), QStringLiteral("second_edge_right_angle")};
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The notches of a piece: the point, type, count and where they are shown.
+QJsonArray notchesJson(const VPiece &piece, const VContainer *data)
+{
+    QJsonArray notches;
+    for (int i = 0; i < piece.GetPath().nodeCount(); ++i)
+    {
+        const VPieceNode node = piece.GetPath().at(i);
+        if (node.GetTypeTool() == Tool::NodePoint && node.isNotch())
+        {
+            try
+            {
+                const QSharedPointer<VPointF> point = data->GeometricObject<VPointF>(node.GetId());
+                notches.append(QJsonObject{
+                    {QStringLiteral("pointId"), static_cast<qint64>(point->getIdObject())},
+                    {QStringLiteral("name"), point->name()},
+                    {QStringLiteral("type"), notch_types.value(static_cast<int>(node.getNotchType()))},
+                    {QStringLiteral("count"), node.getNotchCount()},
+                    {QStringLiteral("onCutline"), node.showNotch()},
+                    {QStringLiteral("onSeamline"), node.showSeamlineNotch()}});
+            }
+            catch (const VException &)
+            {
+                // A node that cannot be resolved is left out.
+            }
+        }
+    }
+    return notches;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The seam allowance corners of a piece that differ from the default (by length, width of the piece).
+QJsonArray cornersJson(const VPiece &piece, const VContainer *data)
+{
+    QJsonArray corners;
+    for (int i = 0; i < piece.GetPath().nodeCount(); ++i)
+    {
+        const VPieceNode node = piece.GetPath().at(i);
+        const bool is_default = node.GetAngleType() == PieceNodeAngle::ByLength
+                                && node.GetFormulaSABefore() == currentSeamAllowance
+                                && node.GetFormulaSAAfter() == currentSeamAllowance;
+        if (node.GetTypeTool() == Tool::NodePoint && !is_default)
+        {
+            try
+            {
+                const QSharedPointer<VPointF> point = data->GeometricObject<VPointF>(node.GetId());
+                corners.append(QJsonObject{
+                    {QStringLiteral("pointId"), static_cast<qint64>(point->getIdObject())},
+                    {QStringLiteral("name"), point->name()},
+                    {QStringLiteral("corner"), corner_types.value(static_cast<int>(node.GetAngleType()))},
+                    {QStringLiteral("widthBefore"), node.GetFormulaSABefore() == currentSeamAllowance
+                                                        ? QStringLiteral("default") : node.GetFormulaSABefore()},
+                    {QStringLiteral("widthAfter"), node.GetFormulaSAAfter() == currentSeamAllowance
+                                                       ? QStringLiteral("default") : node.GetFormulaSAAfter()}});
+            }
+            catch (const VException &)
+            {
+                // A node that cannot be resolved is left out.
+            }
+        }
+    }
+    return corners;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The two labels of a piece: visibility, size, font, angle and position measured from the top left of the piece.
+QJsonObject labelsJson(const VPiece &piece, const VContainer *data)
+{
+    QRectF box;
+    try
+    {
+        box = QPolygonF(piece.mainPathPoints(data)).boundingRect();
+    }
+    catch (const VException &)
+    {
+        // Without an outline the positions are measured from the origin.
+    }
+    const auto describe = [&box](const VPatternLabelData &label)
+    {
+        return QJsonObject{{QStringLiteral("visible"), label.IsVisible()},
+                           {QStringLiteral("width"), label.GetLabelWidth()},
+                           {QStringLiteral("height"), label.GetLabelHeight()},
+                           {QStringLiteral("fontSize"), label.getFontSize()},
+                           {QStringLiteral("angle"), label.getRotation()},
+                           {QStringLiteral("x"), round3(qApp->fromPixel(label.GetPos().x() - box.left()))},
+                           {QStringLiteral("y"), round3(qApp->fromPixel(label.GetPos().y() - box.top()))}};
+    };
+    return QJsonObject{{QStringLiteral("piece"), describe(piece.GetPatternPieceData())},
+                       {QStringLiteral("pattern"), describe(piece.GetPatternInfo())}};
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 /// Describes a piece: name, size of the outline, seam allowance, cutting instructions, area and perimeter.
 QJsonObject pieceJson(const VContainer *data, quint32 id, const VPiece &piece)
 {
@@ -2070,6 +2172,9 @@ QJsonObject pieceJson(const VContainer *data, quint32 id, const VPiece &piece)
     }
     result.insert(QStringLiteral("anchorPoints"), anchors);
     result.insert(QStringLiteral("internalPaths"), piece.getInternalPaths().size());
+    result.insert(QStringLiteral("notches"), notchesJson(piece, piece_data));
+    result.insert(QStringLiteral("corners"), cornersJson(piece, piece_data));
+    result.insert(QStringLiteral("labels"), labelsJson(piece, piece_data));
     try
     {
         const QVector<QPointF> outline = piece.mainPathPoints(piece_data);
@@ -2816,6 +2921,496 @@ McpToolResult PatternEditor::addInternalPath(const QJsonObject &arguments)
     return result;
 }
 
+namespace
+{
+//---------------------------------------------------------------------------------------------------------------------
+/// The index of the outline node of the piece that belongs to the drawing's point `point_id`; -1 if there is none.
+int outlineIndexOf(const PieceRef &ref, quint32 point_id)
+{
+    int index = -1;
+    for (int i = 0; i < ref.piece.GetPath().nodeCount() && index < 0; ++i)
+    {
+        const VPieceNode node = ref.piece.GetPath().at(i);
+        if (node.GetTypeTool() == Tool::NodePoint)
+        {
+            try
+            {
+                if (ref.data->GeometricObject<VPointF>(node.GetId())->getIdObject() == point_id)
+                {
+                    index = i;
+                }
+            }
+            catch (const VException &)
+            {
+                // Not a point of this container.
+            }
+        }
+    }
+    return index;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Reads `point_id` of a notch or corner tool and finds its node in the outline. Sets `error` when the argument is
+/// missing or the point is not on the outline.
+int outlineNodeArg(const PieceRef &ref, const QJsonObject &arguments, quint32 &point_id, QString &error)
+{
+    int index = -1;
+    const QJsonValue value = arguments.value(QStringLiteral("point_id"));
+    if (!value.isDouble() || value.toDouble() < 1)
+    {
+        error = QStringLiteral("'point_id' is required: the id of a point of the piece's outline (the id used in "
+                               "add_piece).");
+    }
+    else
+    {
+        point_id = static_cast<quint32>(value.toDouble());
+        index = outlineIndexOf(ref, point_id);
+        if (index < 0)
+        {
+            error = QStringLiteral("Point %1 is not a point of the outline of piece \"%2\".")
+                        .arg(point_id).arg(ref.piece.GetName());
+        }
+    }
+    return index;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Sets an error when an argument is not one of `known`: a typo must not be silently ignored.
+void checkKnownArguments(const QJsonObject &arguments, const QStringList &known, QString &error)
+{
+    for (auto it = arguments.constBegin(); it != arguments.constEnd() && error.isEmpty(); ++it)
+    {
+        if (!known.contains(it.key()))
+        {
+            error = QStringLiteral("Unknown argument '%1'. Known: %2.").arg(it.key(), known.join(QStringLiteral(", ")));
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The values of a notch while `set_notch` works on it.
+struct NotchSettings
+{
+    NotchType    type = NotchType::Slit;
+    NotchSubType sub_type = NotchSubType::Straightforward;
+    int          count = 1;
+    double       length = 0;
+    double       width = 0;
+    bool         on_cutline = false;
+    bool         on_seamline = true;
+};
+
+//---------------------------------------------------------------------------------------------------------------------
+/// The notch of the node, or the program's defaults (given in the program's unit) for a point without a notch. A new
+/// notch is shown on the seam line, and on the cut line when the piece has a seam allowance: the settings can have
+/// both switched off, which would make the notch invisible.
+NotchSettings currentNotch(const VPieceNode &node, const VPiece &piece)
+{
+    NotchSettings notch;
+    VSettings *settings = qApp->Seamly2DSettings();
+    const Unit settings_unit = StrToUnits(settings->getUnit());
+    notch.type = stringToNotchType(settings->getDefaultNotchType());
+    notch.length = UnitConvertor(settings->getDefaultNotchLength(), settings_unit, qApp->patternUnit());
+    notch.width = UnitConvertor(settings->getDefaultNotchWidth(), settings_unit, qApp->patternUnit());
+    notch.on_cutline = piece.hasSeamAllowance();
+    if (node.isNotch())
+    {
+        notch.type = node.getNotchType();
+        notch.sub_type = node.getNotchSubType();
+        notch.count = node.getNotchCount();
+        notch.length = node.getNotchLength();
+        notch.width = node.getNotchWidth();
+        notch.on_cutline = node.showNotch();
+        notch.on_seamline = node.showSeamlineNotch();
+    }
+    return notch;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Reads a positive number argument of `set_notch`; sets `error` when it is not one.
+void notchNumber(const QJsonObject &arguments, const char *key, double &value, QString &error)
+{
+    if (arguments.contains(QLatin1String(key)))
+    {
+        value = arguments.value(QLatin1String(key)).toDouble(-1);
+        if (value <= 0)
+        {
+            error = QStringLiteral("'%1' must be a number greater than 0.").arg(QLatin1String(key));
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Applies the arguments of `set_notch` to `notch`; sets `error` when one is invalid.
+void readNotchArguments(const QJsonObject &arguments, NotchSettings &notch, QString &error)
+{
+    static const NotchType types[] = {NotchType::Slit,       NotchType::TNotch,  NotchType::VInternal,
+                                      NotchType::VExternal,  NotchType::UNotch,  NotchType::Castle,
+                                      NotchType::Diamond};
+    static const NotchSubType sub_types[] = {NotchSubType::Straightforward, NotchSubType::Bisector,
+                                             NotchSubType::Intersection};
+    if (arguments.contains(QStringLiteral("type")))
+    {
+        const int i = notch_types.indexOf(stringArg(arguments, "type").toLower());
+        if (i < 0)
+        {
+            error = QStringLiteral("'type' must be one of: %1.").arg(notch_types.join(QStringLiteral(", ")));
+        }
+        else
+        {
+            notch.type = types[i];
+        }
+    }
+    if (error.isEmpty() && arguments.contains(QStringLiteral("sub_type")))
+    {
+        const int i = notch_sub_types.indexOf(stringArg(arguments, "sub_type").toLower());
+        if (i < 0)
+        {
+            error = QStringLiteral("'sub_type' must be one of: %1.").arg(notch_sub_types.join(QStringLiteral(", ")));
+        }
+        else
+        {
+            notch.sub_type = sub_types[i];
+        }
+    }
+    if (error.isEmpty() && arguments.contains(QStringLiteral("count")))
+    {
+        const double count = arguments.value(QStringLiteral("count")).toDouble(-1);
+        if (count != 1 && count != 2 && count != 3)
+        {
+            error = QStringLiteral("'count' must be 1, 2 or 3.");
+        }
+        notch.count = static_cast<int>(count);
+    }
+    if (error.isEmpty())
+    {
+        notchNumber(arguments, "length", notch.length, error);
+    }
+    if (error.isEmpty())
+    {
+        notchNumber(arguments, "width", notch.width, error);
+    }
+    notch.on_cutline = arguments.value(QStringLiteral("show_on_cutline")).toBool(notch.on_cutline);
+    notch.on_seamline = arguments.value(QStringLiteral("show_on_seamline")).toBool(notch.on_seamline);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Applies the seam allowance arguments `corner`, `width_before` and `width_after` of `set_corner` to `node`.
+void applyCornerArguments(const PieceRef &ref, const QJsonObject &arguments, VPieceNode &node, QString &error)
+{
+    const QHash<QString, QSharedPointer<VInternalVariable>> variables = *ref.data->DataVariables();
+    if (arguments.contains(QStringLiteral("corner")))
+    {
+        const int type = corner_types.indexOf(arguments.value(QStringLiteral("corner")).toString().toLower());
+        if (type < 0)
+        {
+            error = QStringLiteral("'corner' must be one of: %1.").arg(corner_types.join(QStringLiteral(", ")));
+        }
+        else
+        {
+            node.SetAngleType(static_cast<PieceNodeAngle>(type));
+        }
+    }
+    for (const char *key : {"width_before", "width_after"})
+    {
+        if (error.isEmpty() && arguments.contains(QLatin1String(key)))
+        {
+            QString formula = formulaArg(arguments, key);
+            double value = 0;
+            if (formula == QLatin1String("default"))
+            {
+                formula = currentSeamAllowance;   // follow the width of the piece
+            }
+            else if (formulaValue(variables, QLatin1String(key), formula, value, error) && value < 0)
+            {
+                error = QStringLiteral("'%1' must not be negative.").arg(QLatin1String(key));
+            }
+            if (QLatin1String(key) == QLatin1String("width_before"))
+            {
+                node.setBeforeSAFormula(formula);
+            }
+            else
+            {
+                node.setAfterSAFormula(formula);
+            }
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Reads the number or formula argument `key` of `set_label`; `value` is its result. Sets `error` when it is invalid.
+QString labelFormula(const PieceRef &ref, const QJsonObject &arguments, const char *key, double &value,
+                     QString &error)
+{
+    QString text = formulaArg(arguments, key);
+    formulaValue(*ref.data->DataVariables(), QLatin1String(key), text, value, error);
+    return text;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Applies width, height, angle and font size of `set_label` to `label`; sets `error` when one is invalid.
+void applyLabelSize(const PieceRef &ref, const QJsonObject &arguments, VPatternLabelData &label, QString &error)
+{
+    double value = 0;
+    for (const char *key : {"width", "height"})
+    {
+        if (error.isEmpty() && arguments.contains(QLatin1String(key)))
+        {
+            labelFormula(ref, arguments, key, value, error);
+            if (error.isEmpty() && value <= 0)
+            {
+                error = QStringLiteral("'%1' must be greater than 0.").arg(QLatin1String(key));
+            }
+            // The label sizes are stored as plain numbers: a formula is evaluated now.
+            if (error.isEmpty() && QLatin1String(key) == QLatin1String("width"))
+            {
+                label.SetLabelWidth(QString::number(value, 'g', 10));
+            }
+            else if (error.isEmpty())
+            {
+                label.SetLabelHeight(QString::number(value, 'g', 10));
+            }
+        }
+    }
+    if (error.isEmpty() && arguments.contains(QStringLiteral("angle")))
+    {
+        const QString angle = labelFormula(ref, arguments, "angle", value, error);
+        if (error.isEmpty())
+        {
+            label.SetRotation(angle);
+        }
+    }
+    const QJsonValue size = arguments.value(QStringLiteral("font_size"));
+    if (error.isEmpty() && arguments.contains(QStringLiteral("font_size")))
+    {
+        if (!size.isDouble() || size.toDouble() < 4 || size.toDouble() > 100
+            || size.toDouble() != qFloor(size.toDouble()))
+        {
+            error = QStringLiteral("'font_size' must be a whole number from 4 to 100 (points).");
+        }
+        else
+        {
+            label.SetFontSize(static_cast<int>(size.toDouble()));
+        }
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// Moves the label to the position given by x and y: its center, measured from the top left corner of the piece (y
+/// grows downwards).
+void applyLabelPosition(const PieceRef &ref, const QJsonObject &arguments, const QRectF &box, VPatternLabelData &label,
+                        QString &error)
+{
+    QPointF pos = label.GetPos().isNull() ? box.center() : label.GetPos();
+    double value = 0;
+    for (const char *key : {"x", "y"})
+    {
+        if (error.isEmpty() && arguments.contains(QLatin1String(key)))
+        {
+            labelFormula(ref, arguments, key, value, error);
+            if (QLatin1String(key) == QLatin1String("x"))
+            {
+                pos.rx() = box.left() + qApp->toPixel(value);
+            }
+            else
+            {
+                pos.ry() = box.top() + qApp->toPixel(value);
+            }
+        }
+    }
+    if (error.isEmpty())
+    {
+        label.setCenterAnchorPoint(NULL_ID);
+        label.setTopLeftAnchorPoint(NULL_ID);
+        label.setBottomRightAnchorPoint(NULL_ID);
+        label.SetPos(pos);
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+/// A label without size or position cannot be seen: gives it the size of a small tag in the middle of the piece, like
+/// a label that was just switched on in the piece dialog.
+void giveVisibleLabelASize(const QRectF &box, VPatternLabelData &label)
+{
+    bool width_ok = false;
+    bool height_ok = false;
+    label.GetLabelWidth().toDouble(&width_ok);
+    label.GetLabelHeight().toDouble(&height_ok);
+    if (!width_ok || label.GetLabelWidth().toDouble() <= 0)
+    {
+        label.SetLabelWidth(QString::number(UnitConvertor(60.0, Unit::Mm, qApp->patternUnit())));
+    }
+    if (!height_ok || label.GetLabelHeight().toDouble() <= 0)
+    {
+        label.SetLabelHeight(QString::number(UnitConvertor(30.0, Unit::Mm, qApp->patternUnit())));
+    }
+    if (label.GetPos().isNull())
+    {
+        label.setCenterAnchorPoint(NULL_ID);
+        label.setTopLeftAnchorPoint(NULL_ID);
+        label.setBottomRightAnchorPoint(NULL_ID);
+        label.SetPos(box.center());
+    }
+}
+} // namespace
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::setNotch(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    const PieceRef ref = findPiece(arguments);
+    QString error = ref.error;
+    quint32 point_id = NULL_ID;
+    const int index = error.isEmpty() ? outlineNodeArg(ref, arguments, point_id, error) : -1;
+    VPiece piece = ref.piece;
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else if (arguments.contains(QStringLiteral("notch")) && !arguments.value(QStringLiteral("notch")).toBool(true))
+    {
+        VPieceNode node = piece.GetPath().at(index);
+        node.setNotch(false);
+        node.setShowNotch(true);
+        node.setShowSeamlineNotch(true);
+        piece.GetPath()[index] = node;
+        result = applyPieceChange(ref, piece, QObject::tr("MCP: remove notch from %1").arg(piece.GetName()),
+                                  QStringLiteral("Removed the notch at point %1 of piece \"%2\".")
+                                      .arg(point_id).arg(piece.GetName()));
+    }
+    else
+    {
+        VPieceNode node = piece.GetPath().at(index);
+        NotchSettings notch = currentNotch(node, piece);
+        readNotchArguments(arguments, notch, error);
+        if (!error.isEmpty())
+        {
+            result = McpToolResult::error(error);
+        }
+        else
+        {
+            node.setNotch(true);
+            node.setNotchType(notch.type);
+            node.setNotchSubType(notch.sub_type);
+            node.setNotchCount(notch.count);
+            node.setNotchLength(notch.length);
+            node.setNotchWidth(notch.width);
+            node.setShowNotch(notch.on_cutline);
+            node.setShowSeamlineNotch(notch.on_seamline);
+            piece.GetPath()[index] = node;
+            result = applyPieceChange(ref, piece, QObject::tr("MCP: set notch of %1").arg(piece.GetName()),
+                                      QStringLiteral("Set a notch at point %1 of piece \"%2\". Undo restores the "
+                                                     "old state.").arg(point_id).arg(piece.GetName()));
+        }
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::setCorner(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    const PieceRef ref = findPiece(arguments);
+    QString error = ref.error;
+    quint32 point_id = NULL_ID;
+    VPiece piece = ref.piece;
+    if (error.isEmpty() && !piece.hasSeamAllowance())
+    {
+        error = QStringLiteral("Piece \"%1\" has no seam allowance (switch it on with update_piece first).")
+                    .arg(piece.GetName());
+    }
+    const int index = error.isEmpty() ? outlineNodeArg(ref, arguments, point_id, error) : -1;
+    if (error.isEmpty())
+    {
+        checkKnownArguments(arguments, {QStringLiteral("piece_id"), QStringLiteral("point_id"),
+                                        QStringLiteral("corner"), QStringLiteral("width_before"),
+                                        QStringLiteral("width_after")}, error);
+    }
+    if (error.isEmpty() && arguments.size() < 3)
+    {
+        error = QStringLiteral("Nothing to change: give 'corner' (%1), 'width_before' and/or 'width_after'.")
+                    .arg(corner_types.join(QStringLiteral(", ")));
+    }
+    VPieceNode node;
+    if (error.isEmpty())
+    {
+        node = piece.GetPath().at(index);
+        applyCornerArguments(ref, arguments, node, error);
+    }
+
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else
+    {
+        piece.GetPath()[index] = node;
+        result = applyPieceChange(ref, piece, QObject::tr("MCP: change seam allowance corner of %1")
+                                                  .arg(piece.GetName()),
+                                  QStringLiteral("Changed the seam allowance at point %1 of piece \"%2\".")
+                                      .arg(point_id).arg(piece.GetName()));
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::setLabel(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    const PieceRef ref = findPiece(arguments);
+    QString error = ref.error;
+    const QString which = stringArg(arguments, "label").isEmpty() ? QStringLiteral("piece")
+                                                                  : stringArg(arguments, "label").toLower();
+    if (error.isEmpty() && which != QLatin1String("piece") && which != QLatin1String("pattern"))
+    {
+        error = QStringLiteral("'label' must be \"piece\" (name, letter, quantity) or \"pattern\" (information "
+                               "about the pattern).");
+    }
+    if (error.isEmpty())
+    {
+        checkKnownArguments(arguments, {QStringLiteral("piece_id"), QStringLiteral("label"),
+                                        QStringLiteral("visible"), QStringLiteral("width"), QStringLiteral("height"),
+                                        QStringLiteral("font_size"), QStringLiteral("angle"), QStringLiteral("x"),
+                                        QStringLiteral("y")}, error);
+    }
+
+    VPiece piece = ref.piece;
+    VPatternLabelData &label = which == QLatin1String("piece")
+                                   ? static_cast<VPatternLabelData &>(piece.GetPatternPieceData())
+                                   : piece.GetPatternInfo();
+    QRectF box;
+    if (error.isEmpty())
+    {
+        box = QPolygonF(piece.mainPathPoints(ref.data)).boundingRect();
+        applyLabelSize(ref, arguments, label, error);
+    }
+    if (error.isEmpty() && arguments.contains(QStringLiteral("visible")))
+    {
+        label.SetVisible(arguments.value(QStringLiteral("visible")).toBool(true));
+    }
+    if (error.isEmpty() && (arguments.contains(QStringLiteral("x")) || arguments.contains(QStringLiteral("y"))))
+    {
+        applyLabelPosition(ref, arguments, box, label, error);
+    }
+    if (error.isEmpty() && label.IsVisible())
+    {
+        giveVisibleLabelASize(box, label);
+    }
+
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else
+    {
+        result = applyPieceChange(ref, piece, QObject::tr("MCP: change %1 label of %2").arg(which, piece.GetName()),
+                                  QStringLiteral("Changed the %1 label of piece \"%2\" (%3).")
+                                      .arg(which, piece.GetName(),
+                                           label.IsVisible() ? QStringLiteral("visible") : QStringLiteral("hidden")));
+    }
+    return result;
+}
+
 //---------------------------------------------------------------------------------------------------------------------
 McpToolResult PatternEditor::deletePiece(const QJsonObject &arguments)
 {
@@ -3300,6 +3895,98 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
                          {QStringLiteral("cut"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}}}},
             {QStringLiteral("required"), QJsonArray{QStringLiteral("piece_id"), QStringLiteral("nodes")}}},
         [](const QJsonObject &arguments) { return PatternEditor::addInternalPath(arguments); }));
+
+    QJsonObject notch_properties;
+    notch_properties.insert(QStringLiteral("piece_id"), idProperty(QStringLiteral("Piece id from list_pieces.")));
+    notch_properties.insert(QStringLiteral("point_id"), idProperty(QStringLiteral("Id of the outline point.")));
+    notch_properties.insert(QStringLiteral("notch"),
+                            QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
+                                        {QStringLiteral("description"),
+                                         QStringLiteral("false removes the notch (default true).")}});
+    notch_properties.insert(QStringLiteral("type"),
+                            QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                        {QStringLiteral("enum"), QJsonArray::fromStringList(notch_types)}});
+    notch_properties.insert(QStringLiteral("sub_type"),
+                            QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                        {QStringLiteral("enum"), QJsonArray::fromStringList(notch_sub_types)},
+                                        {QStringLiteral("description"),
+                                         QStringLiteral("Direction of the notch: straightforward (default), along "
+                                                        "the bisector of the corner, or at the intersection.")}});
+    notch_properties.insert(QStringLiteral("count"), idProperty(QStringLiteral("1, 2 or 3 marks.")));
+    for (const char *key : {"length", "width"})
+    {
+        notch_properties.insert(QLatin1String(key), QJsonObject{{QStringLiteral("type"), QStringLiteral("number")}});
+    }
+    for (const char *key : {"show_on_cutline", "show_on_seamline"})
+    {
+        notch_properties.insert(QLatin1String(key), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}});
+    }
+    registry.registerTool(editingTool(
+        QStringLiteral("set_notch"),
+        QStringLiteral("Adds, changes or removes a notch (the small marks that match pieces when sewing) at a point "
+                       "of a piece's outline. 'point_id' is the id of the drawing's point (the one used in "
+                       "add_piece). Without further arguments a notch with the program's default type and size is "
+                       "added; type is slit, t, v_internal, v_external, u, castle or diamond; 'count' 1-3; 'length' "
+                       "and 'width' in the pattern unit; notch=false removes it. One undo step."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"), notch_properties},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("piece_id"), QStringLiteral("point_id")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::setNotch(arguments); }));
+
+    registry.registerTool(editingTool(
+        QStringLiteral("set_corner"),
+        QStringLiteral("Changes the seam allowance at one outline point of a piece (the piece needs a seam "
+                       "allowance): 'width_before' and 'width_after' are the widths on the two sides of the corner "
+                       "(pattern unit, formula, or \"default\" for the width of the piece; for example 5 on a hem "
+                       "edge), 'corner' how the allowance turns the corner: by_length (default), intersection, "
+                       "first_edge_symmetry, second_edge_symmetry, first_edge_right_angle, second_edge_right_angle. "
+                       "One undo step."),
+        QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("object")},
+            {QStringLiteral("properties"),
+             QJsonObject{{QStringLiteral("piece_id"), idProperty(QStringLiteral("Piece id from list_pieces."))},
+                         {QStringLiteral("point_id"), idProperty(QStringLiteral("Id of the outline point."))},
+                         {QStringLiteral("corner"),
+                          QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                                      {QStringLiteral("enum"), QJsonArray::fromStringList(corner_types)}}},
+                         {QStringLiteral("width_before"),
+                          stringProperty(QStringLiteral("Width before the point: number, formula or "
+                                                        "\"default\"."))},
+                         {QStringLiteral("width_after"),
+                          stringProperty(QStringLiteral("Width after the point: number, formula or "
+                                                        "\"default\"."))}}},
+            {QStringLiteral("required"), QJsonArray{QStringLiteral("piece_id"), QStringLiteral("point_id")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::setCorner(arguments); }));
+
+    registry.registerTool(editingTool(
+        QStringLiteral("set_label"),
+        QStringLiteral("Shows, hides or resizes a label on a piece. 'label' is \"piece\" (default: name, letter, "
+                       "quantity) or \"pattern\" (information about the pattern). Optional: visible, width and "
+                       "height (pattern unit; a formula is evaluated once), font_size (points), angle (degrees) and "
+                       "x/y (the label's center, measured from the top left corner of the piece, y down). A label "
+                       "that is switched on without size or position gets a small default size (a 60 x 30 mm box "
+                       "with the standard font) in the middle of the piece, which is hard to read on a large piece: "
+                       "set font_size (for example 12 to 24) and width/height to match. One undo step."),
+        QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("object")},
+            {QStringLiteral("properties"),
+             QJsonObject{
+                 {QStringLiteral("piece_id"), idProperty(QStringLiteral("Piece id from list_pieces."))},
+                 {QStringLiteral("label"),
+                  QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
+                              {QStringLiteral("enum"), QJsonArray{QStringLiteral("piece"),
+                                                                  QStringLiteral("pattern")}}}},
+                 {QStringLiteral("visible"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}},
+                 {QStringLiteral("width"), stringProperty(QStringLiteral("Width, number or formula."))},
+                 {QStringLiteral("height"), stringProperty(QStringLiteral("Height, number or formula."))},
+                 {QStringLiteral("font_size"), idProperty(QStringLiteral("Font size in points (4-100)."))},
+                 {QStringLiteral("angle"), stringProperty(QStringLiteral("Rotation in degrees."))},
+                 {QStringLiteral("x"), stringProperty(QStringLiteral("Center of the label, from the left edge of the "
+                                                                     "piece (pattern unit)."))},
+                 {QStringLiteral("y"), stringProperty(QStringLiteral("Center of the label, from the top edge of the "
+                                                                     "piece (pattern unit, down)."))}}},
+            {QStringLiteral("required"), QJsonArray{QStringLiteral("piece_id")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::setLabel(arguments); }));
 
     registry.registerTool(deleteTool(
         QStringLiteral("delete_piece"),
