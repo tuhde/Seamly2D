@@ -97,6 +97,7 @@ private:
     {
         QByteArray buffer;
         bool       processing = false;   ///< a complete request is being handled (a tool may wait for a dialog)
+        bool       closed = false;       ///< the client hung up while the request was being handled
     };
 
     void readFromSocket(QTcpSocket *socket);

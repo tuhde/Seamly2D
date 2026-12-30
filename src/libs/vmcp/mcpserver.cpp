@@ -215,6 +215,14 @@ void McpServer::onNewConnection()
         connect(socket, &QTcpSocket::readyRead, this, [this, socket]() { readFromSocket(socket); });
         connect(socket, &QTcpSocket::disconnected, this, [this, socket]()
         {
+            const auto it = m_connections.find(socket);
+            if (it != m_connections.end() && it->processing)
+            {
+                // A tool may be waiting in a nested event loop (confirmation dialog) with this socket on the stack.
+                // Deleting it now would leave sendResponse() writing to freed memory; readFromSocket() cleans up.
+                it->closed = true;
+                return;
+            }
             m_connections.remove(socket);
             socket->deleteLater();
         });
@@ -297,6 +305,11 @@ void McpServer::readFromSocket(QTcpSocket *socket)
     if (after != m_connections.end())
     {
         after->processing = false;
+        if (after->closed)
+        {
+            m_connections.erase(after);
+            socket->deleteLater();
+        }
     }
 }
 
