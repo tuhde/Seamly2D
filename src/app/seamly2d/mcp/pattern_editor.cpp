@@ -5435,6 +5435,19 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
                     {QStringLiteral("required"), QJsonArray{QStringLiteral("name"), QStringLiteral("new_name")}}},
         [](const QJsonObject &arguments) { return PatternEditor::renameDraftBlock(arguments); }));
 
+    registry.registerTool(readOnlyTool(
+        QStringLiteral("switch_draft_block"),
+        QStringLiteral("Makes another draft block the active one, like picking it in the window's draft block list. "
+                       "The drawing tools (add_point, add_line, list_objects, ...) work on the active block. The "
+                       "names of the blocks and the active one are in get_pattern_info. Does not change the "
+                       "pattern."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("name"),
+                                  stringProperty(QStringLiteral("Name of the draft block to activate."))}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("name")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::switchDraftBlock(arguments); }));
+
     registry.registerTool(deleteTool(
         QStringLiteral("delete_draft_block"),
         QStringLiteral("Deletes a draft block with its base point and everything drawn in it. Refused for the only "

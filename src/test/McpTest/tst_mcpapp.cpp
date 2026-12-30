@@ -867,6 +867,14 @@ void TST_McpApp::draftBlocksAreAddedRenamedAndDeleted()
                                                              QStringLiteral("Pattern piece 1")}});
     fails(QStringLiteral("rename_draft_block"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Third")}});
 
+    // Switching makes another block the active one.
+    ok(QStringLiteral("switch_draft_block"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Pattern piece 1")}});
+    QCOMPARE(active(), QStringLiteral("Pattern piece 1"));
+    ok(QStringLiteral("switch_draft_block"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Third")}});
+    QCOMPARE(active(), QStringLiteral("Third"));
+    fails(QStringLiteral("switch_draft_block"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Missing")}});
+    fails(QStringLiteral("switch_draft_block"));
+
     // The block of the pieces cannot be deleted; the other one can, and undo restores it.
     fails(QStringLiteral("delete_draft_block"), QJsonObject{{QStringLiteral("name"),
                                                              QStringLiteral("Pattern piece 1")}});
