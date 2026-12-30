@@ -99,6 +99,9 @@ public:
     /// Tool `rename_draft_block`: renames a draft block as one undo step.
     static McpToolResult renameDraftBlock(const QJsonObject &arguments);
 
+    /// Tool `switch_draft_block`: makes another draft block the active one; not an undo step.
+    static McpToolResult switchDraftBlock(const QJsonObject &arguments);
+
     /// Tool `delete_draft_block`: deletes a draft block with all its objects as one undo step.
     static McpToolResult deleteDraftBlock(const QJsonObject &arguments);
 

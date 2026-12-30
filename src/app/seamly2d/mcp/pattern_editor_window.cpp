@@ -1050,6 +1050,51 @@ McpToolResult PatternEditor::renameDraftBlock(const QJsonObject &arguments)
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::switchDraftBlock(const QJsonObject &arguments)
+{
+    McpToolResult result;
+    QString error;
+    MainWindow *window = mainWindow(error);
+    const QString name = stringArg(arguments, "name");
+    if (window != nullptr)
+    {
+        QStringList blocks;
+        for (int i = 0; i < window->draft_block_combobox->count(); ++i)
+        {
+            blocks << window->draft_block_combobox->itemText(i);
+        }
+        const int index = blocks.indexOf(name);
+        if (index == -1)
+        {
+            error = QStringLiteral("There is no draft block named \"%1\". Existing blocks: %2.")
+                        .arg(name, blockList(blocks));
+        }
+        else if (qApp->getCurrentDocument()->getActiveDraftBlockName() != name)
+        {
+            // Same path as picking the block in the combobox: it changes the active block and refreshes the view.
+            window->draft_block_combobox->setCurrentIndex(index);
+        }
+    }
+
+    if (error.isEmpty() && qApp->getCurrentDocument()->getActiveDraftBlockName() != name)
+    {
+        error = QStringLiteral("The draft block \"%1\" could not be activated.").arg(name);
+    }
+
+    if (!error.isEmpty())
+    {
+        result = McpToolResult::error(error);
+    }
+    else
+    {
+        result = McpToolResult::ok(QStringLiteral("The active draft block is now \"%1\". add_point, list_objects and "
+                                                  "the other drawing tools work on it.").arg(name),
+                                   QJsonObject{{QStringLiteral("activeDraftBlock"), name}});
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 McpToolResult PatternEditor::deleteDraftBlock(const QJsonObject &arguments)
 {
     McpToolResult result;
