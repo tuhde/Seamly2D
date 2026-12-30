@@ -64,6 +64,7 @@ private slots:
     void pieceDetailsGrainlineAnchorAndInternalPath();
     void notchesCornersAndLabels();
     void draftBlocksAreAddedRenamedAndDeleted();
+    void groupsAreCreatedChangedFilledAndDeleted();
     void savePatternWritesTheFile();
     void viewToolsZoomSwitchAndTakePictures();
     void exportLayoutWritesFiles();

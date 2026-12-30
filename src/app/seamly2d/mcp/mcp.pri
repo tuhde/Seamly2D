@@ -12,5 +12,6 @@ SOURCES += \
     $$PWD/mcp_dialog.cpp \
     $$PWD/mcp_integration.cpp \
     $$PWD/pattern_editor.cpp \
+    $$PWD/pattern_editor_groups.cpp \
     $$PWD/pattern_editor_measurements.cpp \
     $$PWD/pattern_editor_window.cpp
