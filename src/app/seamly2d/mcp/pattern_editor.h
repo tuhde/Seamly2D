@@ -99,6 +99,24 @@ public:
     /// Tool `rename_draft_block`: renames a draft block as one undo step.
     static McpToolResult renameDraftBlock(const QJsonObject &arguments);
 
+    /// Tool `list_groups`: the groups of the active draft block with their settings and members.
+    static McpToolResult listGroups(const QJsonObject &arguments);
+
+    /// Tool `add_group`: creates a group, optionally with objects, as one undo step.
+    static McpToolResult addGroup(const QJsonObject &arguments);
+
+    /// Tool `update_group`: renames a group or changes its colour, line, visibility or lock as one undo step.
+    static McpToolResult updateGroup(const QJsonObject &arguments);
+
+    /// Tool `delete_group`: deletes a group (not its objects) as one undo step.
+    static McpToolResult deleteGroup(const QJsonObject &arguments);
+
+    /// Tool `add_to_group`: puts objects into a group as one undo step.
+    static McpToolResult addToGroup(const QJsonObject &arguments);
+
+    /// Tool `remove_from_group`: takes objects out of a group as one undo step.
+    static McpToolResult removeFromGroup(const QJsonObject &arguments);
+
     /// Tool `switch_draft_block`: makes another draft block the active one; not an undo step.
     static McpToolResult switchDraftBlock(const QJsonObject &arguments);
 

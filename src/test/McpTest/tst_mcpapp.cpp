@@ -889,6 +889,117 @@ void TST_McpApp::draftBlocksAreAddedRenamedAndDeleted()
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::groupsAreCreatedChangedFilledAndDeleted()
+{
+    const auto groups = [this]() { return ok(QStringLiteral("list_groups")).value(QStringLiteral("groups")).toArray(); };
+    const auto named = [](const QJsonArray &list, const QString &name)
+    {
+        for (const QJsonValue &entry : list)
+        {
+            if (entry.toObject().value(QStringLiteral("name")).toString() == name)
+            {
+                return entry.toObject();
+            }
+        }
+        return QJsonObject();
+    };
+    const QJsonValue base_id = point(QStringLiteral("A")).value(QStringLiteral("id"));
+    QVERIFY(base_id.toInt() > 0);
+    const QJsonArray base_ids{base_id};
+    QCOMPARE(groups().size(), 0);
+
+    // A group with a member, colour and line.
+    const QJsonObject created = ok(QStringLiteral("add_group"),
+                                   QJsonObject{{QStringLiteral("name"), QStringLiteral("Front")},
+                                               {QStringLiteral("color"), QStringLiteral("darkRed")},
+                                               {QStringLiteral("line_type"), QStringLiteral("dash")},
+                                               {QStringLiteral("line_weight"), 0.5},
+                                               {QStringLiteral("object_ids"), base_ids}});
+    QCOMPARE(created.value(QStringLiteral("name")).toString(), QStringLiteral("Front"));
+    QCOMPARE(created.value(QStringLiteral("objects")).toArray().size(), 1);
+    QJsonObject front = named(groups(), QStringLiteral("Front"));
+    QCOMPARE(front.value(QStringLiteral("color")).toString(), QStringLiteral("darkRed"));
+    QCOMPARE(front.value(QStringLiteral("lineType")).toString(), QStringLiteral("dash"));
+    QCOMPARE(front.value(QStringLiteral("lineWeight")).toString(), QStringLiteral("0.5"));
+    QVERIFY(front.value(QStringLiteral("visible")).toBool());
+    QCOMPARE(front.value(QStringLiteral("objects")).toArray().first().toObject().value(QStringLiteral("name"))
+                 .toString(), QStringLiteral("A"));
+
+    // Bad input.
+    fails(QStringLiteral("add_group"));
+    fails(QStringLiteral("add_group"), QJsonObject{{QStringLiteral("name"), QStringLiteral("front")}});
+    fails(QStringLiteral("add_group"), QJsonObject{{QStringLiteral("name"), QStringLiteral("X")},
+                                                   {QStringLiteral("color"), QStringLiteral("no-such-colour")}});
+    fails(QStringLiteral("add_group"), QJsonObject{{QStringLiteral("name"), QStringLiteral("X")},
+                                                   {QStringLiteral("line_type"), QStringLiteral("wavy")}});
+    fails(QStringLiteral("add_group"), QJsonObject{{QStringLiteral("name"), QStringLiteral("X")},
+                                                   {QStringLiteral("line_weight"), 0.77}});
+    fails(QStringLiteral("add_group"), QJsonObject{{QStringLiteral("name"), QStringLiteral("X")},
+                                                   {QStringLiteral("object_ids"), QJsonArray{99999}}});
+    QCOMPARE(groups().size(), 1);
+
+    // Members.
+    ok(QStringLiteral("add_group"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Back")}});
+    ok(QStringLiteral("add_to_group"), QJsonObject{{QStringLiteral("group"), QStringLiteral("Back")},
+                                                   {QStringLiteral("object_ids"), base_ids}});
+    QCOMPARE(named(groups(), QStringLiteral("Back")).value(QStringLiteral("objects")).toArray().size(), 1);
+    fails(QStringLiteral("add_to_group"), QJsonObject{{QStringLiteral("group"), QStringLiteral("Back")},
+                                                      {QStringLiteral("object_ids"), base_ids}});
+    fails(QStringLiteral("add_to_group"), QJsonObject{{QStringLiteral("group"), QStringLiteral("Missing")},
+                                                      {QStringLiteral("object_ids"), base_ids}});
+    fails(QStringLiteral("add_to_group"), QJsonObject{{QStringLiteral("group"), QStringLiteral("Back")}});
+    ok(QStringLiteral("remove_from_group"), QJsonObject{{QStringLiteral("group"), QStringLiteral("Back")},
+                                                        {QStringLiteral("object_ids"), base_ids}});
+    QCOMPARE(named(groups(), QStringLiteral("Back")).value(QStringLiteral("objects")).toArray().size(), 0);
+    fails(QStringLiteral("remove_from_group"), QJsonObject{{QStringLiteral("group"), QStringLiteral("Back")},
+                                                           {QStringLiteral("object_ids"), base_ids}});
+    ok(QStringLiteral("undo"));   // puts the member back
+    QCOMPARE(named(groups(), QStringLiteral("Back")).value(QStringLiteral("objects")).toArray().size(), 1);
+    ok(QStringLiteral("undo"));   // takes it out again
+    QCOMPARE(named(groups(), QStringLiteral("Back")).value(QStringLiteral("objects")).toArray().size(), 0);
+
+    // Changing a group; a locked group only accepts unlocking.
+    ok(QStringLiteral("update_group"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Back")},
+                                                   {QStringLiteral("new_name"), QStringLiteral("Rear")},
+                                                   {QStringLiteral("color"), QStringLiteral("blue")},
+                                                   {QStringLiteral("visible"), false}});
+    QJsonObject rear = named(groups(), QStringLiteral("Rear"));
+    QCOMPARE(rear.value(QStringLiteral("color")).toString(), QStringLiteral("blue"));
+    QVERIFY(!rear.value(QStringLiteral("visible")).toBool());
+    fails(QStringLiteral("update_group"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Rear")},
+                                                      {QStringLiteral("new_name"), QStringLiteral("Front")}});
+    fails(QStringLiteral("update_group"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Rear")}});
+    ok(QStringLiteral("update_group"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Rear")},
+                                                   {QStringLiteral("locked"), true}});
+    fails(QStringLiteral("update_group"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Rear")},
+                                                      {QStringLiteral("visible"), true}});
+    fails(QStringLiteral("delete_group"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Rear")}});
+    ok(QStringLiteral("update_group"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Rear")},
+                                                   {QStringLiteral("locked"), false},
+                                                   {QStringLiteral("visible"), true}});
+    QVERIFY(named(groups(), QStringLiteral("Rear")).value(QStringLiteral("visible")).toBool());
+    ok(QStringLiteral("undo"));
+    ok(QStringLiteral("undo"));
+    ok(QStringLiteral("undo"));
+    rear = named(groups(), QStringLiteral("Rear"));
+    QVERIFY(rear.isEmpty());
+    QVERIFY(!named(groups(), QStringLiteral("Back")).isEmpty());
+    QVERIFY(named(groups(), QStringLiteral("Back")).value(QStringLiteral("visible")).toBool());
+
+    // Deleting, and undo.
+    ok(QStringLiteral("delete_group"), QJsonObject{{QStringLiteral("name"), QStringLiteral("front")}});
+    QCOMPARE(groups().size(), 1);
+    fails(QStringLiteral("delete_group"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Front")}});
+    ok(QStringLiteral("undo"));
+    front = named(groups(), QStringLiteral("Front"));
+    QCOMPARE(front.value(QStringLiteral("objects")).toArray().size(), 1);
+    ok(QStringLiteral("delete_group"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Front")}});
+    ok(QStringLiteral("delete_group"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Back")}});
+    QCOMPARE(groups().size(), 0);
+    QVERIFY(!point(QStringLiteral("A")).isEmpty());   // the objects stay
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 void TST_McpApp::savePatternWritesTheFile()
 {
     const QString target = m_work_dir.path() + QStringLiteral("/saved");

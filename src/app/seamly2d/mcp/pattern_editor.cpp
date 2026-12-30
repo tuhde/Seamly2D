@@ -5448,6 +5448,103 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
                     {QStringLiteral("required"), QJsonArray{QStringLiteral("name")}}},
         [](const QJsonObject &arguments) { return PatternEditor::switchDraftBlock(arguments); }));
 
+    // Groups
+    const QJsonObject group_style{
+        {QStringLiteral("color"),
+         stringProperty(QStringLiteral("Colour name as in the group dialog: black (default), blue, green, "
+                                       "darkRed, darkGreen, darkBlue, orange, yellow, lime, violet, ... An "
+                                       "unknown name is refused with the full list."))},
+        {QStringLiteral("line_type"),
+         stringProperty(QStringLiteral("solid, dash, dot, dash_dot or dash_dot_dot (default solid)."))},
+        {QStringLiteral("line_weight"),
+         QJsonObject{{QStringLiteral("type"), QStringLiteral("number")},
+                     {QStringLiteral("description"),
+                      QStringLiteral("Line weight in mm, e.g. 0.18, 0.25, 0.35 (default), 0.5, 0.7, 1, 1.4, 2.")}}}};
+    const QJsonObject object_ids_property{
+        {QStringLiteral("type"), QStringLiteral("array")},
+        {QStringLiteral("items"), QJsonObject{{QStringLiteral("type"), QStringLiteral("integer")}}},
+        {QStringLiteral("description"), QStringLiteral("Ids of objects of the active draft block (see list_objects).")}};
+
+    registry.registerTool(readOnlyTool(
+        QStringLiteral("list_groups"),
+        QStringLiteral("Lists the groups of the active draft block (groups belong to one draft block; "
+                       "switch_draft_block changes it). A group collects objects (points, lines, curves) so that "
+                       "they can be shown, hidden, locked or drawn in a common colour and line together. Each group "
+                       "has id, name, visible, locked, color, lineType, lineWeight and its member objects."),
+        emptySchema(),
+        [](const QJsonObject &arguments) { return PatternEditor::listGroups(arguments); }));
+
+    {
+        QJsonObject properties = group_style;
+        properties.insert(QStringLiteral("name"), stringProperty(QStringLiteral("Name of the new group; must be "
+                                                                                 "unique.")));
+        properties.insert(QStringLiteral("object_ids"), object_ids_property);
+        registry.registerTool(editingTool(
+            QStringLiteral("add_group"),
+            QStringLiteral("Creates a group in the active draft block, optionally with objects. Objects drawn with "
+                           "colour, line type or weight \"by group\" take the group's. One undo step."),
+            QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                        {QStringLiteral("properties"), properties},
+                        {QStringLiteral("required"), QJsonArray{QStringLiteral("name")}}},
+            [](const QJsonObject &arguments) { return PatternEditor::addGroup(arguments); }));
+    }
+
+    {
+        QJsonObject properties = group_style;
+        properties.insert(QStringLiteral("name"), stringProperty(QStringLiteral("Current name of the group.")));
+        properties.insert(QStringLiteral("new_name"), stringProperty(QStringLiteral("New name; must be unique.")));
+        properties.insert(QStringLiteral("visible"),
+                          QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
+                                      {QStringLiteral("description"),
+                                       QStringLiteral("Show or hide all objects of the group.")}});
+        properties.insert(QStringLiteral("locked"),
+                          QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
+                                      {QStringLiteral("description"),
+                                       QStringLiteral("Lock the group. A locked group refuses every change except "
+                                                      "unlocking.")}});
+        registry.registerTool(editingTool(
+            QStringLiteral("update_group"),
+            QStringLiteral("Changes a group: rename it, change its colour, line type or weight, show or hide its "
+                           "objects, lock or unlock it. Give only what should change. One undo step."),
+            QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                        {QStringLiteral("properties"), properties},
+                        {QStringLiteral("required"), QJsonArray{QStringLiteral("name")}}},
+            [](const QJsonObject &arguments) { return PatternEditor::updateGroup(arguments); }));
+    }
+
+    registry.registerTool(deleteTool(
+        QStringLiteral("delete_group"),
+        QStringLiteral("Deletes a group. Its objects stay in the pattern. Refused while the group is locked. One undo "
+                       "step restores the group."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("name"),
+                                  stringProperty(QStringLiteral("Name of the group to delete."))}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("name")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::deleteGroup(arguments); }));
+
+    registry.registerTool(editingTool(
+        QStringLiteral("add_to_group"),
+        QStringLiteral("Puts objects of the active draft block into a group (an object may be in several groups). "
+                       "Refused while the group is locked. One undo step."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("group"), stringProperty(QStringLiteral("Name of the group."))},
+                                 {QStringLiteral("object_ids"), object_ids_property}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("group"), QStringLiteral("object_ids")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::addToGroup(arguments); }));
+
+    registry.registerTool(deleteTool(
+        QStringLiteral("remove_from_group"),
+        QStringLiteral("Takes objects out of a group; the objects stay in the pattern. Refused while the group is "
+                       "locked. One undo step."),
+        QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
+                    {QStringLiteral("properties"),
+                     QJsonObject{{QStringLiteral("group"), stringProperty(QStringLiteral("Name of the group."))},
+                                 {QStringLiteral("object_ids"), object_ids_property}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("group"), QStringLiteral("object_ids")}}},
+        [](const QJsonObject &arguments) { return PatternEditor::removeFromGroup(arguments); }));
+
     registry.registerTool(deleteTool(
         QStringLiteral("delete_draft_block"),
         QStringLiteral("Deletes a draft block with its base point and everything drawn in it. Refused for the only "
