@@ -265,7 +265,8 @@ inline void noisyFailureMsgHandler(QtMsgType type, const QMessageLogContext &con
 
         if (type == QtWarningMsg || type == QtCriticalMsg || type == QtFatalMsg)
         {
-            if (Application2D::isGUIMode())
+            // Under test control nobody can close a dialog, and a modal one would block the MCP server.
+            if (Application2D::isGUIMode() && !qEnvironmentVariableIsSet("SEAMLY_MCP_ASSUME_YES"))
             {
                 if (topWinAllowsPop)
                 {

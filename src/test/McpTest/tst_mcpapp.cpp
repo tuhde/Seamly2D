@@ -28,6 +28,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -41,7 +42,8 @@
 
 namespace
 {
-const int startup_attempts = 300;
+// Well below the 5 minutes after which Qt aborts a test function, so that a failed start is still reported.
+const int startup_timeout_ms = 60000;
 const int probe_timeout_ms = 2000;
 
 bool isNear(double a, double b)
@@ -99,6 +101,7 @@ bool TST_McpApp::startApp()
         environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
         m_app.reset(new QProcess());
         m_app->setProcessEnvironment(environment);
+        m_app->setProcessChannelMode(QProcess::MergedChannels);
         m_app->setWorkingDirectory(m_work_dir.path());
         m_app->start(appBinary(), QStringList{pattern});
         is_started = m_app->waitForStarted(20000);
@@ -106,7 +109,9 @@ bool TST_McpApp::startApp()
 
     // Wait until the server answers and the pattern is loaded.
     bool is_ready = false;
-    for (int i = 0; is_started && !is_ready && i < startup_attempts; ++i)
+    QElapsedTimer timer;
+    timer.start();
+    while (is_started && !is_ready && !timer.hasExpired(startup_timeout_ms))
     {
         is_started = m_app->state() == QProcess::Running;
         if (is_started)
@@ -135,7 +140,7 @@ void TST_McpApp::initTestCase()
     }
     QVERIFY(m_data_dir.isValid() && m_work_dir.isValid());
     QVERIFY2(startApp(), qPrintable(QStringLiteral("The program did not start or its MCP server did not answer.\n")
-                                    + QString::fromUtf8(m_app ? m_app->readAllStandardError() : QByteArray())));
+                                    + QString::fromUtf8(m_app ? m_app->readAll() : QByteArray())));
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -1285,7 +1290,9 @@ void TST_McpApp::aSecondWindowIsReachedThroughTheFirst()
 
     QJsonArray windows;
     bool is_listed = false;   // the record follows the loaded file within a tick
-    for (int i = 0; i < startup_attempts && !is_listed; ++i)
+    QElapsedTimer timer;
+    timer.start();
+    while (!is_listed && !timer.hasExpired(startup_timeout_ms))
     {
         const QJsonObject result = tool(QStringLiteral("list_patterns"), QJsonObject(), probe_timeout_ms);
         QString text;
