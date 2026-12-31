@@ -5173,6 +5173,230 @@ Das Programm wird WIE ES IST, OHNE GEWÄHRLEISTUNG JEGLICHER ART, EINSCHLIESSLIC
     </message>
 </context>
 <context>
+    <name>LayoutEditor</name>
+    <message>
+        <source>Add sheet</source>
+        <translation>Blatt hinzufügen</translation>
+    </message>
+    <message>
+        <source>Remove sheet</source>
+        <translation>Blatt entfernen</translation>
+    </message>
+    <message>
+        <source>Move to tray</source>
+        <translation>In die Ablage legen</translation>
+    </message>
+    <message>
+        <source>Move to sheet</source>
+        <translation>Auf Blatt verschieben</translation>
+    </message>
+    <message>
+        <source>Place piece</source>
+        <translation>Schnittteil platzieren</translation>
+    </message>
+    <message>
+        <source>Lock pieces</source>
+        <translation>Schnittteile sperren</translation>
+    </message>
+    <message>
+        <source>Unlock pieces</source>
+        <translation>Schnittteile entsperren</translation>
+    </message>
+    <message>
+        <source>Arrange unlocked pieces</source>
+        <translation>Nicht gesperrte Schnittteile anordnen</translation>
+    </message>
+</context>
+<context>
+    <name>LayoutEditorScene</name>
+    <message>
+        <source>Drag to rotate. Hold Shift for steps of 15 degrees.</source>
+        <translation>Zum Drehen ziehen. Umschalttaste gedrückt halten für Schritte von 15 Grad.</translation>
+    </message>
+    <message>
+        <source>Move pieces</source>
+        <translation>Schnittteile verschieben</translation>
+    </message>
+    <message>
+        <source>Rotate pieces</source>
+        <translation>Schnittteile drehen</translation>
+    </message>
+    <message>
+        <source>Mirror pieces</source>
+        <translation>Schnittteile spiegeln</translation>
+    </message>
+    <message>
+        <source>Align pieces</source>
+        <translation>Schnittteile ausrichten</translation>
+    </message>
+    <message>
+        <source>Distribute pieces</source>
+        <translation>Schnittteile verteilen</translation>
+    </message>
+    <message>
+        <source>Rotate 90° clockwise</source>
+        <translation>90° im Uhrzeigersinn drehen</translation>
+    </message>
+    <message>
+        <source>Rotate 90° counterclockwise</source>
+        <translation>90° gegen den Uhrzeigersinn drehen</translation>
+    </message>
+    <message>
+        <source>Rotate 180°</source>
+        <translation>Um 180° drehen</translation>
+    </message>
+    <message>
+        <source>Rotate by angle…</source>
+        <translation>Um Winkel drehen…</translation>
+    </message>
+    <message>
+        <source>Mirror</source>
+        <translation>Spiegeln</translation>
+    </message>
+    <message>
+        <source>Lock</source>
+        <translation>Sperren</translation>
+    </message>
+    <message>
+        <source>Unlock</source>
+        <translation>Entsperren</translation>
+    </message>
+    <message>
+        <source>Move to</source>
+        <translation>Verschieben nach</translation>
+    </message>
+    <message>
+        <source>Sheet %1</source>
+        <translation>Blatt %1</translation>
+    </message>
+    <message>
+        <source>New sheet</source>
+        <translation>Neues Blatt</translation>
+    </message>
+    <message>
+        <source>Tray</source>
+        <translation>Ablage</translation>
+    </message>
+    <message>
+        <source>Align and distribute</source>
+        <translation>Ausrichten und verteilen</translation>
+    </message>
+    <message>
+        <source>Align left</source>
+        <translation>Links ausrichten</translation>
+    </message>
+    <message>
+        <source>Align right</source>
+        <translation>Rechts ausrichten</translation>
+    </message>
+    <message>
+        <source>Align top</source>
+        <translation>Oben ausrichten</translation>
+    </message>
+    <message>
+        <source>Align bottom</source>
+        <translation>Unten ausrichten</translation>
+    </message>
+    <message>
+        <source>Center on a vertical line</source>
+        <translation>An einer senkrechten Linie zentrieren</translation>
+    </message>
+    <message>
+        <source>Center on a horizontal line</source>
+        <translation>An einer waagerechten Linie zentrieren</translation>
+    </message>
+    <message>
+        <source>Distribute horizontally</source>
+        <translation>Horizontal verteilen</translation>
+    </message>
+    <message>
+        <source>Distribute vertically</source>
+        <translation>Vertikal verteilen</translation>
+    </message>
+    <message>
+        <source>Snap to sheet and pieces</source>
+        <translation>An Blatt und Schnittteilen einrasten</translation>
+    </message>
+    <message>
+        <source>Keep grain direction (rotate by 180° only)</source>
+        <translation>Fadenlaufrichtung beibehalten (nur um 180° drehen)</translation>
+    </message>
+    <message>
+        <source>Undo</source>
+        <translation>Rückgängig</translation>
+    </message>
+    <message>
+        <source>Redo</source>
+        <translation>Wiederholen</translation>
+    </message>
+    <message>
+        <source>Rotate</source>
+        <translation>Drehen</translation>
+    </message>
+    <message>
+        <source>Angle in degrees, clockwise:</source>
+        <translation>Winkel in Grad, im Uhrzeigersinn:</translation>
+    </message>
+</context>
+<context>
+    <name>LayoutPanel</name>
+    <message>
+        <source>Add sheet</source>
+        <translation>Blatt hinzufügen</translation>
+    </message>
+    <message>
+        <source>Remove sheet</source>
+        <translation>Blatt entfernen</translation>
+    </message>
+    <message>
+        <source>Removes the shown sheet. Its pieces go to the tray.</source>
+        <translation>Entfernt das angezeigte Blatt. Seine Schnittteile kommen in die Ablage.</translation>
+    </message>
+    <message>
+        <source>Arrange all</source>
+        <translation>Alle anordnen</translation>
+    </message>
+    <message>
+        <source>Arranges all pieces anew, also locked ones.</source>
+        <translation>Ordnet alle Schnittteile neu an, auch die gesperrten.</translation>
+    </message>
+    <message>
+        <source>Arrange unlocked</source>
+        <translation>Nicht gesperrte anordnen</translation>
+    </message>
+    <message>
+        <source>Arranges the pieces that are not locked around the locked ones.</source>
+        <translation>Ordnet die nicht gesperrten Schnittteile um die gesperrten herum an.</translation>
+    </message>
+    <message>
+        <source>Tray (not on any sheet):</source>
+        <translation>Ablage (auf keinem Blatt):</translation>
+    </message>
+    <message>
+        <source>Drag a piece onto the sheet, or double-click it. Drop pieces here to take them off.</source>
+        <translation>Schnittteil auf das Blatt ziehen oder doppelklicken. Hier ablegen, um Schnittteile vom Blatt zu nehmen.</translation>
+    </message>
+    <message>
+        <source>Sheet %1: %2 used, %3% of it covered</source>
+        <translation>Blatt %1: %2 genutzt, davon %3% belegt</translation>
+    </message>
+    <message>
+        <source>All sheets: %1 used, %2% covered</source>
+        <translation>Alle Blätter: %1 genutzt, %2% belegt</translation>
+    </message>
+</context>
+<context>
+    <name>LayoutPieceItem</name>
+    <message>
+        <source>The piece reaches over the edge of the sheet.</source>
+        <translation>Das Schnittteil ragt über den Blattrand hinaus.</translation>
+    </message>
+    <message>
+        <source>The piece overlaps another one or is closer than the gap allows.</source>
+        <translation>Das Schnittteil überlappt ein anderes oder liegt näher daran, als die Spaltweite erlaubt.</translation>
+    </message>
+</context>
+<context>
     <name>LayoutSettingsDialog</name>
     <message>
         <source>Templates:</source>
@@ -7346,6 +7570,46 @@ Drücken Sie die Eingabetaste, um ihn vorübergehend in die Liste aufzunehmen.</
         <source>Are you sure you want to delete basepoint and current draft block?</source>
         <translation>Sind Sie sicher, dass Sie den Basispunkt und den aktuellen Entwurfsblock löschen möchten?</translation>
     </message>
+    <message numerus="yes">
+        <source>%n new piece(s) are in the tray.</source>
+        <translation>
+            <numerusform>%n neues Schnittteil liegt in der Ablage.</numerusform>
+            <numerusform>%n neue Schnittteile liegen in der Ablage.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Save layout</source>
+        <translation>Layout speichern</translation>
+    </message>
+    <message>
+        <source>The layout file %1 could not be read. Do you want to overwrite it?</source>
+        <translation>Die Layoutdatei %1 konnte nicht gelesen werden. Soll sie überschrieben werden?</translation>
+    </message>
+    <message>
+        <source>Could not save the layout.</source>
+        <translation>Das Layout konnte nicht gespeichert werden.</translation>
+    </message>
+    <message>
+        <source>The layout file %1 is damaged. A new layout is made instead.</source>
+        <translation>Die Layoutdatei %1 ist beschädigt. Stattdessen wird ein neues Layout erstellt.</translation>
+    </message>
+    <message>
+        <source>The layout file %1 was saved by a newer version of Seamly2D. A new layout is made instead.</source>
+        <translation>Die Layoutdatei %1 wurde mit einer neueren Version von Seamly2D gespeichert. Stattdessen wird ein neues Layout erstellt.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n piece(s) not in the saved layout are in the tray.</source>
+        <translation>
+            <numerusform>%n Schnittteil, das nicht im gespeicherten Layout enthalten ist, liegt in der Ablage.</numerusform>
+            <numerusform>%n Schnittteile, die nicht im gespeicherten Layout enthalten sind, liegen in der Ablage.</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>The layout has been modified.
+Do you want to save your changes?</source>
+        <translation>Das Layout wurde geändert.
+Sollen die Änderungen gespeichert werden?</translation>
+    </message>
 </context>
 <context>
     <name>MainWindowsNoGUI</name>
@@ -7412,6 +7676,34 @@ Drücken Sie die Eingabetaste, um ihn vorübergehend in die Liste aufzunehmen.</
     <message>
         <source>One or more pattern pieces are bigger than the paper format you selected. Please select a bigger paper format.</source>
         <translation>Ein oder mehrere Schnittteile sind größer als das ausgewählte Papierformat. Wähle ein größeres.</translation>
+    </message>
+    <message>
+        <source>Pieces that overlap, are closer than the gap allows or reach over the edge of their sheet (marked red): %1</source>
+        <translation>Schnittteile, die sich überlappen, näher beieinander liegen, als die Spaltweite erlaubt, oder über den Blattrand ragen (rot markiert): %1</translation>
+    </message>
+    <message>
+        <source>Pieces in the tray, which will be missing: %1</source>
+        <translation>Schnittteile in der Ablage, die fehlen werden: %1</translation>
+    </message>
+    <message>
+        <source>Empty sheets, which will come out blank: %1</source>
+        <translation>Leere Blätter, die unbedruckt bleiben: %1</translation>
+    </message>
+    <message>
+        <source>Continue anyway?</source>
+        <translation>Trotzdem fortfahren?</translation>
+    </message>
+    <message>
+        <source>Layout problems</source>
+        <translation>Probleme im Layout</translation>
+    </message>
+    <message>
+        <source>Arrange all pieces</source>
+        <translation>Alle Schnittteile anordnen</translation>
+    </message>
+    <message>
+        <source>The layout file was not overwritten.</source>
+        <translation>Die Layoutdatei wurde nicht überschrieben.</translation>
     </message>
 </context>
 <context>
