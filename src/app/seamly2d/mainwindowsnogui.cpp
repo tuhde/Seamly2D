@@ -84,6 +84,7 @@
 #include <QImageWriter>
 #include <QSpacerItem>
 #include <QGridLayout>
+#include <algorithm>
 
 #ifdef Q_OS_WIN
 #   define PDFTOPS "pdftops.exe"
@@ -272,16 +273,125 @@ void MainWindowsNoGUI::createLayoutEditor()
 bool MainWindowsNoGUI::confirmLayoutProblems()
 {
     // Without an editor the layout comes straight from the autoplacer.
-    const int count = layoutEditor == nullptr ? 0 : layoutEditor->problemCount();
-    if (count == 0)
+    if (layoutEditor == nullptr)
     {
         return true;
     }
 
-    const QString text = tr("Pieces that overlap, are closer than the gap allows or reach over the edge of their "
-                            "sheet: %1. They are marked red in the layout.\n\nContinue anyway?").arg(count);
+    QStringList problems;
+    const int count = layoutEditor->problemCount();
+    if (count > 0)
+    {
+        problems.append(tr("Pieces that overlap, are closer than the gap allows or reach over the edge of their "
+                           "sheet (marked red): %1").arg(count));
+    }
+    const LayoutState state = layoutModel.state();
+    if (!state.unplaced.isEmpty())
+    {
+        problems.append(tr("Pieces in the tray, which will be missing: %1").arg(state.unplaced.size()));
+    }
+    const int empty = static_cast<int>(std::count_if(state.sheets.cbegin(), state.sheets.cend(),
+                                       [](const LayoutSheet &sheet) { return sheet.placements.isEmpty(); }));
+    if (empty > 0)
+    {
+        problems.append(tr("Empty sheets, which will come out blank: %1").arg(empty));
+    }
+    if (problems.isEmpty())
+    {
+        return true;
+    }
+
+    const QString text = problems.join(QLatin1Char('\n')) + QStringLiteral("\n\n") + tr("Continue anyway?");
     return QMessageBox::warning(this, tr("Layout problems"), text, QMessageBox::Yes | QMessageBox::No,
                                 QMessageBox::No) == QMessageBox::Yes;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void MainWindowsNoGUI::arrangeAllPieces(const QSize &sheetSize)
+{
+    if (layoutEditor == nullptr || layoutModel.sheets().isEmpty())
+    {
+        return;
+    }
+
+    QVector<VLayoutPiece> input;
+    const QVector<quint32> ids = layoutModel.pieceIds();
+    for (const quint32 id : ids)
+    {
+        input.append(layoutModel.piece(id));
+    }
+
+    const VSettings *settings = qApp->Seamly2DSettings();
+    VLayoutGenerator generator;
+    generator.setPieces(input);
+    generator.setLayoutGap(m_layoutGap);
+    generator.setCaseType(settings->GetLayoutGroup());
+    generator.SetPaperWidth(sheetSize.width());
+    generator.SetPaperHeight(sheetSize.height());
+    generator.SetPrinterFields(false, QMarginsF()); // The sheet is already what lies inside the margins.
+    generator.SetShift(static_cast<quint32>(qFloor(settings->GetLayoutShift())));
+    generator.SetRotate(layoutModel.keepsGrain() || settings->GetLayoutRotate());
+    generator.SetRotationIncrease(layoutModel.keepsGrain() ? 180 : settings->GetLayoutRotationIncrease());
+    generator.SetSaveLength(settings->GetLayoutSaveLength());
+    generator.SetMultiplier(settings->GetMultiplier());
+    generator.setTextAsPaths(m_textAsPaths);
+
+    DialogLayoutProgress progress(input.count(), this);
+    connect(&generator, &VLayoutGenerator::Start,     &progress,  &DialogLayoutProgress::Start);
+    connect(&generator, &VLayoutGenerator::Arranged,  &progress,  &DialogLayoutProgress::Arranged);
+    connect(&generator, &VLayoutGenerator::Error,     &progress,  &DialogLayoutProgress::Error);
+    connect(&generator, &VLayoutGenerator::Finished,  &progress,  &DialogLayoutProgress::Finished);
+    connect(&progress,  &DialogLayoutProgress::Abort, &generator, &VLayoutGenerator::Abort);
+    generator.Generate();
+    if (generator.State() != LayoutErrors::NoError)
+    {
+        return; // The progress dialog has said why.
+    }
+
+    const LayoutModel arranged = LayoutModel::fromArrangement(generator.getSheetSizes(), generator.getAllPieces(),
+                                                              input);
+    LayoutState state = arranged.state();
+    for (LayoutSheet &sheet : state.sheets)
+    {
+        sheet.size = sheetSize;
+        for (LayoutPlacement &placement : sheet.placements)
+        {
+            placement.locked = layoutModel.sheetOf(placement.pieceId) >= 0
+                               && layoutModel.placement(placement.pieceId).locked;
+        }
+    }
+    layoutEditor->replace(state, tr("Arrange all pieces"));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+int MainWindowsNoGUI::refreshLayoutPieces()
+{
+    if (layoutEditor == nullptr)
+    {
+        return 0;
+    }
+
+    const int before = layoutModel.state().unplaced.size();
+    const bool unsaved = hasUnsavedLayout();
+    const bool setChanged = layoutModel.updatePieces(pieceList, m_layoutGap);
+    const int added = layoutModel.state().unplaced.size() - before;
+    if (setChanged)
+    {
+        // Steps that name pieces which are gone can't be undone.
+        m_layoutReplaced = unsaved;
+        delete layoutEditor;
+        layoutEditor = nullptr;
+        createLayoutEditor();
+    }
+    qDeleteAll(scenes);
+    buildLayoutScenes();
+    if (!setChanged)
+    {
+        layoutEditor->refresh();
+    }
+    isLayoutStale = false;
+    layoutModifiedChanged();
+    return qMax(0, added);
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -369,7 +479,6 @@ layout_file::Status MainWindowsNoGUI::loadLayout(const QString &patternPath, int
     layoutModel = LayoutModel::fromSaved(document.sheets, pieceList, document.gap);
     layoutModel.setKeepGrain(document.keepGrain);
     newPieces = layoutModel.unplacedPieces().size();
-    layoutModel.addSheetsForUnplaced(document.sheets.first().size);
 
     paperSize        = document.paperSize;
     margins          = document.margins;
@@ -379,7 +488,7 @@ layout_file::Status MainWindowsNoGUI::loadLayout(const QString &patternPath, int
     isUnitePages     = document.unitePages;
     m_textAsPaths    = document.textAsPaths;
     isLayoutStale    = false;
-    m_layoutReplaced = newPieces > 0;
+    m_layoutReplaced = false; // The tray holds whatever the file does not name.
 
     buildLayoutScenes();
     createLayoutEditor();

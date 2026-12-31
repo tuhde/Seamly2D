@@ -55,6 +55,13 @@ private slots:
     void editorMarksProblems() const;
     void editorDragSnaps() const;
     void editorRespectsFlippingAndGrain() const;
+    void sheetsAndTray() const;
+    void lockedPiecesStay() const;
+    void arrangeAroundLocked_data() const;
+    void arrangeAroundLocked() const;
+    void alignAndDistribute() const;
+    void patternChangeKeepsPlacements() const;
+    void panel() const;
 };
 
 #endif // TST_LAYOUT_MODEL_H

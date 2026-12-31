@@ -33,7 +33,9 @@
 #include "../vlayout/layout_model.h"
 #include "../vlayout/vlayoutgenerator.h"
 #include "../vmisc/def.h"
+#include "../vlayout/layout_packer.h"
 #include "../vwidgets/layout_editor.h"
+#include "../vwidgets/layout_panel.h"
 #include "../vwidgets/vmaingraphicsview.h"
 
 namespace
@@ -498,11 +500,6 @@ void TST_LayoutModel::savedPiecesAreMatchedById() const
     QCOMPARE(model.sheets().first().placements.size(), 1);
     QCOMPARE(model.placement(1).center, saved.first().placements.first().center);
     QCOMPARE(model.unplacedPieces(), (QVector<quint32>{4, 3}));
-
-    model.addSheetsForUnplaced(QSize(600, 700));
-    QVERIFY(model.unplacedPieces().isEmpty());
-    QCOMPARE(model.sheets().size(), 3); // Each of the new pieces needs a sheet of its own.
-    QVERIFY(QRectF(0, 0, 600, 700).contains(model.placedPiece(3).pieceBoundingRect()));
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -662,4 +659,212 @@ void TST_LayoutModel::editorRespectsFlippingAndGrain() const
     QCOMPARE(editor.undoStack()->count(), 0);
     scene->rotateSelected(180);
     QCOMPARE(editor.undoStack()->count(), 1);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::sheetsAndTray() const
+{
+    LayoutModel model = twoPieces();
+    LayoutEditor editor(&model);
+
+    QVERIFY(!editor.canRemoveSheet(0));
+    editor.addSheet(0);
+    QCOMPARE(editor.sheetCount(), 2);
+    QCOMPARE(model.sheets().at(1).size, QSize(600, 700));
+
+    editor.moveToSheet({1}, 1);
+    QCOMPARE(model.sheetOf(1), 1);
+    QVERIFY(editor.scene(0)->pieceItem(1) == nullptr);
+    QVERIFY(editor.scene(1)->pieceItem(1) != nullptr);
+
+    editor.moveToTray({2});
+    QCOMPARE(model.state().unplaced, QVector<quint32>{2});
+    QVERIFY(editor.scene(0)->pieceItem(2) == nullptr);
+
+    editor.placeAt(2, 0, QPointF(300, 300));
+    QCOMPARE(model.sheetOf(2), 0);
+    QCOMPARE(model.placement(2).center, QPointF(300, 300));
+    QVERIFY(model.state().unplaced.isEmpty());
+
+    editor.removeSheet(1);
+    QCOMPARE(editor.sheetCount(), 1);
+    QCOMPARE(model.state().unplaced, QVector<quint32>{1});
+
+    // Everything can be undone.
+    while (editor.undoStack()->canUndo())
+    {
+        editor.undoStack()->undo();
+    }
+    QCOMPARE(editor.sheetCount(), 1);
+    QCOMPARE(model.sheetOf(1), 0);
+    QCOMPARE(model.sheetOf(2), 0);
+    QVERIFY(editor.scene(0)->pieceItem(1) != nullptr);
+
+    // A new sheet, made by moving to it.
+    editor.moveToSheet({1, 2}, 1);
+    QCOMPARE(editor.sheetCount(), 2);
+    QCOMPARE(editor.problemCount(), 0);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::lockedPiecesStay() const
+{
+    LayoutModel model = twoPieces();
+    LayoutEditor editor(&model);
+    editor.addSheet(0);
+    editor.setLocked({1}, true);
+    LayoutEditorScene *scene = editor.scene(0);
+    QVERIFY(scene->pieceItem(1)->isLocked());
+    QVERIFY(!(scene->pieceItem(1)->flags() & QGraphicsItem::ItemIsMovable));
+    QVERIFY(!editor.canRemoveSheet(0));
+    QVERIFY(editor.canRemoveSheet(1));
+
+    const QPointF locked = model.placement(1).center;
+    const QPointF free = model.placement(2).center;
+    scene->pieceItem(1)->setSelected(true);
+    scene->pieceItem(2)->setSelected(true);
+    scene->moveSelected(QPointF(10, 10));
+    QCOMPARE(model.placement(1).center, locked);
+    QCOMPARE(model.placement(2).center, free + QPointF(10, 10));
+
+    editor.moveToTray({1, 2});
+    QCOMPARE(model.sheetOf(1), 0);
+    QCOMPARE(model.sheetOf(2), -1);
+
+    editor.setLocked({1}, false);
+    QVERIFY(!scene->pieceItem(1)->isLocked());
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::arrangeAroundLocked_data() const
+{
+    QTest::addColumn<qreal>("gap");
+    QTest::addColumn<bool>("keepGrain");
+    QTest::newRow("no gap") << 0.0 << false;
+    QTest::newRow("gap") << 8.0 << false;
+    QTest::newRow("gap, grain kept") << 8.0 << true;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::arrangeAroundLocked() const
+{
+    QFETCH(qreal, gap);
+    QFETCH(bool, keepGrain);
+
+    QVector<VLayoutPiece> input;
+    for (quint32 id = 1; id <= 9; ++id)
+    {
+        input.append(makePiece(id, 100 + 15 * id, 260 - 15 * id));
+    }
+    LayoutModel model = LayoutModel::fromSaved({LayoutSheet{QSize(400, 500), {}}}, input, gap);
+    model.setKeepGrain(keepGrain);
+    LayoutEditor editor(&model);
+
+    // One locked piece in the middle of the sheet.
+    editor.placeAt(5, 0, QPointF(200, 250));
+    editor.setLocked({5}, true);
+    editor.arrangeUnlocked();
+
+    QVERIFY(model.state().unplaced.isEmpty());
+    QCOMPARE(model.sheetOf(5), 0);
+    QCOMPARE(model.placement(5).center, QPointF(200, 250));
+    QVERIFY(model.sheets().size() > 1); // They can't all fit on one.
+    QCOMPARE(editor.problemCount(), 0);
+    if (keepGrain)
+    {
+        for (quint32 id = 1; id <= 9; ++id)
+        {
+            const qreal angle = qAbs(model.placement(id).angle);
+            QVERIFY(qFuzzyIsNull(angle) || qFuzzyCompare(angle, 180.0));
+        }
+    }
+
+    // A second run changes nothing but the order in which it works, and needs no more sheets.
+    const int sheets = model.sheets().size();
+    editor.arrangeUnlocked();
+    QCOMPARE(model.sheets().size(), sheets);
+
+    // A piece that fits nowhere stays in the tray.
+    LayoutModel tooBig = LayoutModel::fromSaved({LayoutSheet{QSize(600, 700), {}}}, {makePiece(1, 800, 900)}, gap);
+    const LayoutState state = layout_packer::arrange(tooBig, {1}, -1, true);
+    QCOMPARE(state.unplaced, QVector<quint32>{1});
+    QCOMPARE(state.sheets.size(), 1);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::alignAndDistribute() const
+{
+    const QVector<VLayoutPiece> input{makePiece(1, 100, 100), makePiece(2, 60, 100), makePiece(3, 100, 100)};
+    LayoutModel model = LayoutModel::fromSaved({LayoutSheet{QSize(900, 700), {}}}, input, 0);
+    LayoutEditor editor(&model);
+    editor.placeAt(1, 0, QPointF(100, 100));
+    editor.placeAt(2, 0, QPointF(200, 220));
+    editor.placeAt(3, 0, QPointF(600, 340));
+    LayoutEditorScene *scene = editor.scene(0);
+    for (quint32 id = 1; id <= 3; ++id)
+    {
+        scene->pieceItem(id)->setSelected(true);
+    }
+    const auto rect = [scene](quint32 id) { return scene->pieceItem(id)->bounds().outline; };
+
+    scene->distributeSelected(Qt::Horizontal);
+    QCOMPARE(rect(2).left() - rect(1).right(), rect(3).left() - rect(2).right());
+    QCOMPARE(model.placement(1).center, QPointF(100, 100));
+    QCOMPARE(model.placement(3).center, QPointF(600, 340));
+
+    scene->alignSelected(Qt::AlignTop);
+    QCOMPARE(rect(2).top(), rect(1).top());
+    QCOMPARE(rect(3).top(), rect(1).top());
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::patternChangeKeepsPlacements() const
+{
+    LayoutModel model = twoPieces();
+    const QPointF center = model.placement(1).center;
+
+    // Nothing has changed.
+    QVERIFY(!model.updatePieces({makePiece(1, 100, 200), makePiece(2, 100, 200)}, 0));
+    QCOMPARE(model.placement(1).center, center);
+
+    // Piece 1 has grown, 2 was deleted and 3 is new.
+    QVERIFY(model.updatePieces({makePiece(1, 150, 200), makePiece(3, 100, 100)}, 0));
+    QCOMPARE(model.placement(1).center, center);
+    QCOMPARE(model.placedPiece(1).pieceBoundingRect().width(), 150.0);
+    QCOMPARE(model.sheetOf(2), -1);
+    QCOMPARE(model.state().unplaced, QVector<quint32>{3});
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::panel() const
+{
+    LayoutModel model = twoPieces();
+    LayoutEditor editor(&model);
+    QListWidget sheets;
+    sheets.addItem("1");
+    sheets.setCurrentRow(0);
+    LayoutPanel panel(&sheets);
+    QVERIFY(!panel.isEnabled());
+    panel.setEditor(&editor);
+    QVERIFY(panel.isEnabled());
+    QCOMPARE(panel.tray()->count(), 0);
+    QVERIFY(panel.usageText().contains('%'));
+    QVERIFY(!panel.removeSheetButton()->isEnabled());
+
+    editor.moveToTray({1});
+    QCOMPARE(panel.tray()->count(), 1);
+    QCOMPARE(panel.tray()->item(0)->text(), QString("piece 1"));
+
+    emit panel.tray()->itemDoubleClicked(panel.tray()->item(0));
+    QCOMPARE(panel.tray()->count(), 0);
+    QCOMPARE(model.sheetOf(1), 0);
+    QCOMPARE(editor.problemCount(), 0);
+
+    panel.addSheetButton()->click();
+    QCOMPARE(editor.sheetCount(), 2);
+
+    // Pieces dropped onto the tray.
+    panel.show();
+    editor.droppedOutside({2}, panel.tray()->mapToGlobal(QPoint(5, 5)));
+    QCOMPARE(model.sheetOf(2), -1);
 }

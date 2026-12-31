@@ -41,13 +41,20 @@ struct LayoutPlacement
     QPointF center{};         ///< Center of the piece's bounding rect, in sheet coordinates.
     qreal   angle{0};         ///< Degrees, as used by QTransform::rotate(). Applied after mirroring.
     bool    mirrored{false};  ///< The piece is flipped left to right, before it is rotated.
-    bool    locked{false};    ///< Kept in the layout file. Locking is not offered yet.
+    bool    locked{false};    ///< The piece stays where it is until it is unlocked.
 };
 
 struct LayoutSheet
 {
     QSize                    size{};
     QVector<LayoutPlacement> placements{};
+};
+
+/// @brief What editing changes: where the pieces lie, and which lie nowhere.
+struct LayoutState
+{
+    QVector<LayoutSheet> sheets{};
+    QVector<quint32>     unplaced{};
 };
 
 class LayoutModel
@@ -64,12 +71,14 @@ public:
                                        const QVector<VLayoutPiece> &allPieces);
 
     /// @brief Builds a model from saved sheets. Pieces are matched by ID: saved pieces that are no longer in
-    /// allPieces are dropped, as are sheets left empty, and pieces that were not saved are listed as unplaced.
+    /// allPieces are dropped, as are sheets this leaves empty, and pieces that were not saved are listed as unplaced.
     static LayoutModel fromSaved(const QVector<LayoutSheet> &sheets, const QVector<VLayoutPiece> &allPieces,
                                  qreal gap);
 
-    /// @brief Puts the unplaced pieces side by side on new sheets of the given size.
-    void addSheetsForUnplaced(const QSize &size);
+    /// @brief Takes over the current shapes of the pieces after the pattern has changed. Placements are kept by ID,
+    /// deleted pieces are dropped and new ones are listed as unplaced.
+    /// @return true if pieces were added or removed.
+    bool updatePieces(const QVector<VLayoutPiece> &allPieces, qreal gap);
 
     static LayoutPlacement placementOf(const VLayoutPiece &piece);
     static VLayoutPiece    applyPlacement(const VLayoutPiece &piece, const LayoutPlacement &placement);
@@ -81,6 +90,14 @@ public:
     static LayoutPlacement flipped(LayoutPlacement placement, qreal axisX);
 
     void clear();
+
+    LayoutState state() const;
+    void        setState(const LayoutState &state);
+    /// @brief The shape of a piece, without any placement.
+    VLayoutPiece     piece(quint32 pieceId) const;
+    QVector<quint32> pieceIds() const;
+    /// @brief The sheet a piece lies on, or -1.
+    int              sheetOf(quint32 pieceId) const;
 
     /// @brief Whether pieces may only be turned by 180 degrees, so that their grain keeps its direction.
     bool keepsGrain() const;

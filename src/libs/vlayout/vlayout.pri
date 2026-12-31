@@ -23,6 +23,7 @@ HEADERS += \
     $$PWD/vlayoutpiecepath_p.h \
     $$PWD/layout_model.h \
     $$PWD/layout_check.h \
+    $$PWD/layout_packer.h \
     $$PWD/layout_file.h
 
 SOURCES += \
@@ -40,6 +41,7 @@ SOURCES += \
     $$PWD/vlayoutpiecepath.cpp \
     $$PWD/layout_model.cpp \
     $$PWD/layout_check.cpp \
+    $$PWD/layout_packer.cpp \
     $$PWD/layout_file.cpp
 
 *msvc*:SOURCES += $$PWD/stable.cpp

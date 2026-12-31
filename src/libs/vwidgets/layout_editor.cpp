@@ -25,6 +25,8 @@
 
 #include <QApplication>
 #include <QGraphicsRectItem>
+#include <QGraphicsSceneDragDropEvent>
+#include <QMimeData>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
 #include <QInputDialog>
@@ -33,9 +35,11 @@
 #include <QPainter>
 #include <QStyleOptionGraphicsItem>
 #include <QUndoCommand>
+#include <algorithm>
 #include <cmath>
 
 #include "vmaingraphicsview.h"
+#include "../vlayout/layout_packer.h"
 #include "../vmisc/def.h"
 #include "../vmisc/vabstractapplication.h"
 #include "../vmisc/vcommonsettings.h"
@@ -50,8 +54,7 @@ const qreal snapDistance = 8.0;  // Screen pixels within which a dragged piece s
 class LayoutChange : public QUndoCommand
 {
 public:
-    LayoutChange(LayoutEditor *editor, const QVector<LayoutPlacement> &before,
-                 const QVector<LayoutPlacement> &after, const QString &text)
+    LayoutChange(LayoutEditor *editor, const LayoutState &before, const LayoutState &after, const QString &text)
         : QUndoCommand(text)
         , m_editor(editor)
         , m_before(before)
@@ -63,9 +66,9 @@ public:
 
 private:
     Q_DISABLE_COPY(LayoutChange)
-    LayoutEditor             *m_editor;
-    QVector<LayoutPlacement>  m_before;
-    QVector<LayoutPlacement>  m_after;
+    LayoutEditor *m_editor;
+    LayoutState   m_before;
+    LayoutState   m_after;
 };
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -133,6 +136,20 @@ bool LayoutPieceItem::hasProblem() const
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+void LayoutPieceItem::setLocked(bool locked)
+{
+    m_locked = locked;
+    setFlag(QGraphicsItem::ItemIsMovable, !locked);
+    update();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+bool LayoutPieceItem::isLocked() const
+{
+    return m_locked;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 void LayoutPieceItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget)
 {
     Q_UNUSED(widget)
@@ -148,6 +165,14 @@ void LayoutPieceItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *o
         painter->setBrush(fill);
         painter->drawPath(path());
     }
+    if (m_locked)
+    {
+        QPen pen(Qt::darkGray, 3, Qt::DashLine);
+        pen.setCosmetic(true);
+        painter->setPen(pen);
+        painter->setBrush(QColor(128, 128, 128, 40));
+        painter->drawPath(path());
+    }
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -156,12 +181,11 @@ LayoutEditorScene::LayoutEditorScene(LayoutEditor *editor, int sheet)
     , m_editor(editor)
     , m_sheet(sheet)
 {
-    const LayoutSheet layoutSheet = editor->model().sheets().at(sheet);
-    const QRectF rect(QPointF(0, 0), QSizeF(layoutSheet.size));
-
     setBackgroundBrush(QColor(qApp->Settings()->getBackgroundColor()));
-    addRect(rect.translated(4, 4), Qt::NoPen, Qt::black)->setZValue(-2);
-    addRect(rect, QPen(Qt::black, 1), Qt::white)->setZValue(-1);
+    m_shadow = addRect(QRectF(), Qt::NoPen, Qt::black);
+    m_shadow->setZValue(-2);
+    m_paper = addRect(QRectF(), QPen(Qt::black, 1), Qt::white);
+    m_paper->setZValue(-1);
 
     QPainterPath handle;
     handle.moveTo(0, 0);
@@ -173,15 +197,7 @@ LayoutEditorScene::LayoutEditorScene(LayoutEditor *editor, int sheet)
     m_handle->setToolTip(tr("Drag to rotate. Hold Shift for steps of 15 degrees."));
     m_handle->setVisible(false);
 
-    for (const LayoutPlacement &placement : layoutSheet.placements)
-    {
-        auto *item = new LayoutPieceItem(editor->model().placedPiece(placement.pieceId));
-        addItem(item);
-        m_items.insert(placement.pieceId, item);
-    }
-
-    updateProblems();
-    setSceneRect(rect.adjusted(-20, -40, 20, 20));
+    sync();
     connect(this, &QGraphicsScene::selectionChanged, this, &LayoutEditorScene::updateRotationHandle);
 }
 
@@ -190,6 +206,76 @@ LayoutEditorScene::~LayoutEditorScene()
 {
     // Deleting selected items reports a changed selection, which must not reach a half destroyed scene.
     disconnect(this, &QGraphicsScene::selectionChanged, this, &LayoutEditorScene::updateRotationHandle);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditorScene::sync()
+{
+    const LayoutSheet sheet = m_editor->model().sheets().at(m_sheet);
+    const QRectF rect(QPointF(0, 0), QSizeF(sheet.size));
+    m_shadow->setRect(rect.translated(4, 4));
+    m_paper->setRect(rect);
+    setSceneRect(rect.adjusted(-20, -40, 20, 20));
+
+    QSet<quint32> present;
+    for (const LayoutPlacement &placement : sheet.placements)
+    {
+        present.insert(placement.pieceId);
+    }
+    const QList<quint32> ids = m_items.keys();
+    for (const quint32 id : ids)
+    {
+        if (!present.contains(id))
+        {
+            delete m_items.take(id);
+        }
+    }
+
+    for (const LayoutPlacement &placement : sheet.placements)
+    {
+        const VLayoutPiece piece = m_editor->model().placedPiece(placement.pieceId);
+        LayoutPieceItem *item = m_items.value(placement.pieceId, nullptr);
+        if (item == nullptr)
+        {
+            item = new LayoutPieceItem(piece);
+            addItem(item);
+            m_items.insert(placement.pieceId, item);
+        }
+        else
+        {
+            item->setPiece(piece);
+        }
+        item->setLocked(placement.locked);
+    }
+
+    updateProblems();
+    updateRotationHandle();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QList<LayoutPieceItem *> LayoutEditorScene::movablePieces() const
+{
+    QList<LayoutPieceItem *> pieces = selectedPieces();
+    for (int i = pieces.size() - 1; i >= 0; --i)
+    {
+        if (pieces.at(i)->isLocked())
+        {
+            pieces.removeAt(i);
+        }
+    }
+    return pieces;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QVector<quint32> LayoutEditorScene::selectedIds() const
+{
+    QVector<quint32> ids;
+    for (const LayoutPieceItem *item : selectedPieces())
+    {
+        ids.append(item->pieceId());
+    }
+    std::sort(ids.begin(), ids.end());
+    return ids;
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -222,7 +308,7 @@ QGraphicsItem *LayoutEditorScene::rotationHandle() const
 void LayoutEditorScene::moveSelected(const QPointF &offset)
 {
     QVector<LayoutPlacement> placements;
-    for (const LayoutPieceItem *item : selectedPieces())
+    for (const LayoutPieceItem *item : movablePieces())
     {
         placements.append(LayoutModel::translated(m_editor->model().placement(item->pieceId()), offset));
     }
@@ -240,7 +326,7 @@ void LayoutEditorScene::rotateSelected(qreal degrees)
 
     const QPointF pivot = selectionCenter();
     QVector<LayoutPlacement> placements;
-    for (const LayoutPieceItem *item : selectedPieces())
+    for (const LayoutPieceItem *item : movablePieces())
     {
         placements.append(LayoutModel::rotated(m_editor->model().placement(item->pieceId()), degrees, pivot));
     }
@@ -257,7 +343,7 @@ void LayoutEditorScene::flipSelected()
 
     const qreal axis = selectionCenter().x();
     QVector<LayoutPlacement> placements;
-    for (const LayoutPieceItem *item : selectedPieces())
+    for (const LayoutPieceItem *item : movablePieces())
     {
         placements.append(LayoutModel::flipped(m_editor->model().placement(item->pieceId()), axis));
     }
@@ -267,7 +353,7 @@ void LayoutEditorScene::flipSelected()
 //---------------------------------------------------------------------------------------------------------------------
 bool LayoutEditorScene::canFlipSelected() const
 {
-    for (const LayoutPieceItem *item : selectedPieces())
+    for (const LayoutPieceItem *item : movablePieces())
     {
         const VLayoutPiece piece = m_editor->model().placedPiece(item->pieceId());
         // Flipping a piece back is allowed.
@@ -306,7 +392,7 @@ void LayoutEditorScene::snapDraggedPieces(const QWidget *viewport)
     for (LayoutPieceItem *item : std::as_const(m_items))
     {
         const layout_check::Bounds bounds = item->bounds();
-        if (item->isSelected())
+        if (item->isSelected() && !item->isLocked())
         {
             dragged.append(item);
             moving.outline = moving.outline.united(bounds.outline);
@@ -334,10 +420,88 @@ void LayoutEditorScene::snapDraggedPieces(const QWidget *viewport)
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+void LayoutEditorScene::alignSelected(Qt::Alignment alignment)
+{
+    QRectF all;
+    for (const LayoutPieceItem *item : selectedPieces())
+    {
+        all = all.united(item->path().boundingRect());
+    }
+
+    // Locked pieces count for the edge to line up with, but stay.
+    QVector<LayoutPlacement> placements;
+    for (const LayoutPieceItem *item : movablePieces())
+    {
+        const QRectF rect = item->path().boundingRect();
+        QPointF offset;
+        switch (static_cast<int>(alignment))
+        {
+            case Qt::AlignLeft:    offset.setX(all.left() - rect.left()); break;
+            case Qt::AlignRight:   offset.setX(all.right() - rect.right()); break;
+            case Qt::AlignHCenter: offset.setX(all.center().x() - rect.center().x()); break;
+            case Qt::AlignTop:     offset.setY(all.top() - rect.top()); break;
+            case Qt::AlignBottom:  offset.setY(all.bottom() - rect.bottom()); break;
+            case Qt::AlignVCenter: offset.setY(all.center().y() - rect.center().y()); break;
+            default: return;
+        }
+        if (!offset.isNull())
+        {
+            placements.append(LayoutModel::translated(m_editor->model().placement(item->pieceId()), offset));
+        }
+    }
+    m_editor->change(placements, tr("Align pieces"));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditorScene::distributeSelected(Qt::Orientation orientation)
+{
+    QList<LayoutPieceItem *> items = movablePieces();
+    if (items.size() < 3)
+    {
+        return;
+    }
+
+    const bool across = orientation == Qt::Horizontal;
+    const auto start = [across](const LayoutPieceItem *item)
+    {
+        const QRectF rect = item->path().boundingRect();
+        return across ? rect.left() : rect.top();
+    };
+    const auto length = [across](const LayoutPieceItem *item)
+    {
+        const QRectF rect = item->path().boundingRect();
+        return across ? rect.width() : rect.height();
+    };
+    std::sort(items.begin(), items.end(), [&start, &length](const LayoutPieceItem *a, const LayoutPieceItem *b)
+    {
+        return start(a) + length(a) / 2 < start(b) + length(b) / 2;
+    });
+
+    qreal taken = 0;
+    for (const LayoutPieceItem *item : std::as_const(items))
+    {
+        taken += length(item);
+    }
+    const qreal space = (start(items.last()) + length(items.last()) - start(items.first()) - taken)
+                        / (items.size() - 1);
+
+    QVector<LayoutPlacement> placements;
+    qreal position = start(items.first()) + length(items.first()) + space;
+    for (int i = 1; i < items.size() - 1; ++i)
+    {
+        const qreal shift = position - start(items.at(i));
+        placements.append(LayoutModel::translated(m_editor->model().placement(items.at(i)->pieceId()),
+                                                  across ? QPointF(shift, 0) : QPointF(0, shift)));
+        position += length(items.at(i)) + space;
+    }
+    m_editor->change(placements, tr("Distribute pieces"));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 void LayoutEditorScene::updateRotationHandle()
 {
     QRectF rect;
-    for (const LayoutPieceItem *item : selectedPieces())
+    for (const LayoutPieceItem *item : movablePieces())
     {
         rect = rect.united(item->path().boundingRect());
     }
@@ -353,7 +517,7 @@ void LayoutEditorScene::updateRotationHandle()
 QPointF LayoutEditorScene::selectionCenter() const
 {
     QRectF rect;
-    for (const LayoutPieceItem *item : selectedPieces())
+    for (const LayoutPieceItem *item : movablePieces())
     {
         rect = rect.united(item->path().boundingRect());
     }
@@ -382,6 +546,8 @@ bool LayoutEditorScene::handlesKey(const QKeyEvent *event) const
         case Qt::Key_R:
         case Qt::Key_E:
         case Qt::Key_M:
+        case Qt::Key_L:
+        case Qt::Key_Delete:
             return !selectedPieces().isEmpty();
         default:
             return false;
@@ -431,6 +597,8 @@ void LayoutEditorScene::keyPressEvent(QKeyEvent *event)
             case Qt::Key_R:     rotateSelected(shift ? -90 : 90); break;
             case Qt::Key_E:     rotateSelected(180); break;
             case Qt::Key_M:     flipSelected(); break;
+            case Qt::Key_L:     m_editor->setLocked(selectedIds(), movablePieces().size() > 0); break;
+            case Qt::Key_Delete: m_editor->moveToTray(selectedIds()); break;
             default: break;
         }
     }
@@ -491,7 +659,7 @@ void LayoutEditorScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
         preview.translate(m_pivot.x(), m_pivot.y());
         preview.rotate(m_turn);
         preview.translate(-m_pivot.x(), -m_pivot.y());
-        for (LayoutPieceItem *item : selectedPieces())
+        for (LayoutPieceItem *item : movablePieces())
         {
             item->setTransform(preview);
         }
@@ -514,7 +682,7 @@ void LayoutEditorScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
     if (m_rotating)
     {
         m_rotating = false;
-        for (LayoutPieceItem *item : selectedPieces())
+        for (LayoutPieceItem *item : movablePieces())
         {
             item->setTransform(QTransform());
         }
@@ -527,6 +695,28 @@ void LayoutEditorScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
     }
 
     VMainGraphicsScene::mouseReleaseEvent(event);
+
+    const auto *view = event->widget() ? qobject_cast<const QGraphicsView *>(event->widget()->parentWidget())
+                                       : nullptr;
+    QVector<quint32> dragged;
+    for (const LayoutPieceItem *item : std::as_const(m_items))
+    {
+        if (!item->pos().isNull())
+        {
+            dragged.append(item->pieceId());
+        }
+    }
+    if (view != nullptr && !dragged.isEmpty()
+        && !view->viewport()->rect().contains(view->viewport()->mapFromGlobal(event->screenPos())))
+    {
+        std::sort(dragged.begin(), dragged.end());
+        for (LayoutPieceItem *item : std::as_const(m_items))
+        {
+            item->setPos(0, 0);
+        }
+        emit m_editor->droppedOutside(dragged, event->screenPos());
+        return;
+    }
 
     // Dragged items have left their position at the origin.
     QVector<LayoutPlacement> placements;
@@ -563,7 +753,7 @@ void LayoutEditorScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
     QAction *half = menu.addAction(tr("Rotate 180°") + QStringLiteral("\tE"));
     QAction *byAngle = menu.addAction(tr("Rotate by angle…"));
     QAction *flip = menu.addAction(tr("Mirror") + QStringLiteral("\tM"));
-    const bool selected = !selectedPieces().isEmpty();
+    const bool selected = !movablePieces().isEmpty();
     const bool keepGrain = m_editor->model().keepsGrain();
     for (QAction *action : {clockwise, counterclockwise, byAngle})
     {
@@ -571,6 +761,39 @@ void LayoutEditorScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
     }
     half->setEnabled(selected);
     flip->setEnabled(selected && canFlipSelected());
+    menu.addSeparator();
+    const bool locking = selected; // Unlocks only if every selected piece is locked.
+    QAction *lock = menu.addAction((locking || selectedPieces().isEmpty() ? tr("Lock") : tr("Unlock"))
+                                   + QStringLiteral("\tL"));
+    lock->setEnabled(!selectedPieces().isEmpty());
+    QMenu *moveMenu = menu.addMenu(tr("Move to"));
+    moveMenu->setEnabled(selected);
+    QHash<const QAction *, int> targets;
+    for (int i = 0; i <= m_editor->sheetCount(); ++i)
+    {
+        if (i != m_sheet)
+        {
+            targets.insert(moveMenu->addAction(i < m_editor->sheetCount() ? tr("Sheet %1").arg(i + 1)
+                                                                          : tr("New sheet")), i);
+        }
+    }
+    QAction *toTray = moveMenu->addAction(tr("Tray") + QStringLiteral("\tDel"));
+
+    QMenu *alignMenu = menu.addMenu(tr("Align and distribute"));
+    alignMenu->setEnabled(selected && selectedPieces().size() > 1);
+    QHash<const QAction *, Qt::Alignment> alignments;
+    alignments.insert(alignMenu->addAction(tr("Align left")), Qt::AlignLeft);
+    alignments.insert(alignMenu->addAction(tr("Align right")), Qt::AlignRight);
+    alignments.insert(alignMenu->addAction(tr("Align top")), Qt::AlignTop);
+    alignments.insert(alignMenu->addAction(tr("Align bottom")), Qt::AlignBottom);
+    alignments.insert(alignMenu->addAction(tr("Center on a vertical line")), Qt::AlignHCenter);
+    alignments.insert(alignMenu->addAction(tr("Center on a horizontal line")), Qt::AlignVCenter);
+    alignMenu->addSeparator();
+    QAction *across = alignMenu->addAction(tr("Distribute horizontally"));
+    QAction *down = alignMenu->addAction(tr("Distribute vertically"));
+    across->setEnabled(movablePieces().size() > 2);
+    down->setEnabled(movablePieces().size() > 2);
+
     menu.addSeparator();
     QAction *snap = menu.addAction(tr("Snap to sheet and pieces"));
     snap->setCheckable(true);
@@ -584,6 +807,11 @@ void LayoutEditorScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
     menu.addActions({undo, redo});
 
     const QAction *chosen = menu.exec(event->screenPos());
+    if (chosen == nullptr)
+    {
+        event->accept();
+        return;
+    }
     if (chosen == clockwise)
     {
         rotateSelected(90);
@@ -610,6 +838,30 @@ void LayoutEditorScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
     {
         flipSelected();
     }
+    else if (chosen == lock)
+    {
+        m_editor->setLocked(selectedIds(), locking);
+    }
+    else if (targets.contains(chosen))
+    {
+        m_editor->moveToSheet(selectedIds(), targets.value(chosen));
+    }
+    else if (chosen == toTray)
+    {
+        m_editor->moveToTray(selectedIds());
+    }
+    else if (alignments.contains(chosen))
+    {
+        alignSelected(alignments.value(chosen));
+    }
+    else if (chosen == across)
+    {
+        distributeSelected(Qt::Horizontal);
+    }
+    else if (chosen == down)
+    {
+        distributeSelected(Qt::Vertical);
+    }
     else if (chosen == snap)
     {
         m_editor->setSnapping(snap->isChecked());
@@ -619,6 +871,41 @@ void LayoutEditorScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
         m_editor->setKeepGrain(grain->isChecked());
     }
     event->accept();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditorScene::dragEnterEvent(QGraphicsSceneDragDropEvent *event)
+{
+    if (event->mimeData()->hasFormat(QLatin1String(layoutPieceMimeType)))
+    {
+        event->acceptProposedAction();
+        return;
+    }
+    VMainGraphicsScene::dragEnterEvent(event);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditorScene::dragMoveEvent(QGraphicsSceneDragDropEvent *event)
+{
+    if (event->mimeData()->hasFormat(QLatin1String(layoutPieceMimeType)))
+    {
+        event->acceptProposedAction();
+        return;
+    }
+    VMainGraphicsScene::dragMoveEvent(event);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditorScene::dropEvent(QGraphicsSceneDragDropEvent *event)
+{
+    if (event->mimeData()->hasFormat(QLatin1String(layoutPieceMimeType)))
+    {
+        const quint32 id = event->mimeData()->data(QLatin1String(layoutPieceMimeType)).toUInt();
+        m_editor->placeAt(id, m_sheet, event->scenePos());
+        event->acceptProposedAction();
+        return;
+    }
+    VMainGraphicsScene::dropEvent(event);
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -699,32 +986,235 @@ void LayoutEditor::change(const QVector<LayoutPlacement> &placements, const QStr
         return;
     }
 
-    QVector<LayoutPlacement> before;
+    LayoutState state = m_model->state();
     for (const LayoutPlacement &placement : placements)
     {
-        before.append(m_model->placement(placement.pieceId));
-    }
-    m_undoStack.push(new LayoutChange(this, before, placements, text));
-}
-
-//---------------------------------------------------------------------------------------------------------------------
-void LayoutEditor::apply(const QVector<LayoutPlacement> &placements)
-{
-    for (const LayoutPlacement &placement : placements)
-    {
-        m_model->setPlacement(placement);
-        for (LayoutEditorScene *scene : std::as_const(m_scenes))
+        for (LayoutSheet &sheet : state.sheets)
         {
-            if (LayoutPieceItem *item = scene->pieceItem(placement.pieceId))
+            for (LayoutPlacement &current : sheet.placements)
             {
-                item->setPiece(m_model->placedPiece(placement.pieceId));
-                scene->updateRotationHandle();
+                if (current.pieceId == placement.pieceId)
+                {
+                    current = placement;
+                }
             }
         }
     }
+    replace(state, text);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditor::refresh()
+{
+    syncScenes();
+    emit changed();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditor::replace(const LayoutState &state, const QString &text)
+{
+    m_undoStack.push(new LayoutChange(this, m_model->state(), state, text));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditor::addSheet(int likeSheet)
+{
+    LayoutState state = m_model->state();
+    if (state.sheets.isEmpty())
+    {
+        return;
+    }
+    state.sheets.append(LayoutSheet{state.sheets.value(likeSheet, state.sheets.last()).size, {}});
+    replace(state, tr("Add sheet"));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+bool LayoutEditor::canRemoveSheet(int sheet) const
+{
+    const QVector<LayoutSheet> sheets = m_model->sheets();
+    if (sheets.size() < 2 || sheet < 0 || sheet >= sheets.size())
+    {
+        return false;
+    }
+    return std::none_of(sheets.at(sheet).placements.cbegin(), sheets.at(sheet).placements.cend(),
+                        [](const LayoutPlacement &placement) { return placement.locked; });
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditor::removeSheet(int sheet)
+{
+    if (!canRemoveSheet(sheet))
+    {
+        return;
+    }
+    LayoutState state = m_model->state();
+    for (const LayoutPlacement &placement : std::as_const(state.sheets[sheet].placements))
+    {
+        state.unplaced.append(placement.pieceId);
+    }
+    state.sheets.removeAt(sheet);
+    replace(state, tr("Remove sheet"));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QVector<quint32> LayoutEditor::unlocked(const QVector<quint32> &pieces) const
+{
+    QVector<quint32> result;
+    for (const quint32 id : pieces)
+    {
+        if (m_model->sheetOf(id) < 0 || !m_model->placement(id).locked)
+        {
+            result.append(id);
+        }
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditor::moveToTray(const QVector<quint32> &pieces)
+{
+    LayoutState state = m_model->state();
+    bool moved = false;
+    for (const quint32 id : unlocked(pieces))
+    {
+        for (LayoutSheet &sheet : state.sheets)
+        {
+            for (int i = sheet.placements.size() - 1; i >= 0; --i)
+            {
+                if (sheet.placements.at(i).pieceId == id)
+                {
+                    sheet.placements.removeAt(i);
+                    state.unplaced.append(id);
+                    moved = true;
+                }
+            }
+        }
+    }
+    if (moved)
+    {
+        replace(state, tr("Move to tray"));
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditor::moveToSheet(const QVector<quint32> &pieces, int sheet)
+{
+    QVector<quint32> moving = unlocked(pieces);
+    for (int i = moving.size() - 1; i >= 0; --i)
+    {
+        if (m_model->sheetOf(moving.at(i)) == sheet)
+        {
+            moving.removeAt(i);
+        }
+    }
+    const int count = m_model->sheets().size();
+    if (moving.isEmpty() || sheet < 0 || sheet > count || count == 0)
+    {
+        return;
+    }
+
+    LayoutModel model = *m_model;
+    if (sheet == count)
+    {
+        LayoutState state = model.state();
+        state.sheets.append(LayoutSheet{state.sheets.last().size, {}});
+        model.setState(state);
+    }
+    replace(layout_packer::arrange(model, moving, sheet, false), tr("Move to sheet"));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditor::placeAt(quint32 piece, int sheet, const QPointF &center)
+{
+    if (!m_model->pieceIds().contains(piece) || unlocked({piece}).isEmpty() || sheet < 0
+        || sheet >= m_model->sheets().size())
+    {
+        return;
+    }
+
+    LayoutPlacement placement;
+    placement.pieceId = piece;
+    if (m_model->sheetOf(piece) >= 0)
+    {
+        placement = m_model->placement(piece);
+    }
+    placement.center = center;
+
+    LayoutState state = m_model->state();
+    state.unplaced.removeAll(piece);
+    for (LayoutSheet &current : state.sheets)
+    {
+        for (int i = current.placements.size() - 1; i >= 0; --i)
+        {
+            if (current.placements.at(i).pieceId == piece)
+            {
+                current.placements.removeAt(i);
+            }
+        }
+    }
+    state.sheets[sheet].placements.append(placement);
+    replace(state, tr("Place piece"));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditor::setLocked(const QVector<quint32> &pieces, bool locked)
+{
+    QVector<LayoutPlacement> placements;
+    for (const quint32 id : pieces)
+    {
+        if (m_model->sheetOf(id) >= 0 && m_model->placement(id).locked != locked)
+        {
+            LayoutPlacement placement = m_model->placement(id);
+            placement.locked = locked;
+            placements.append(placement);
+        }
+    }
+    change(placements, locked ? tr("Lock pieces") : tr("Unlock pieces"));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditor::arrangeUnlocked()
+{
+    const QVector<quint32> moving = unlocked(m_model->pieceIds());
+    if (moving.isEmpty() || m_model->sheets().isEmpty())
+    {
+        return;
+    }
+
+    LayoutState state = layout_packer::arrange(*m_model, moving, -1, true);
+    // Sheets that are no longer needed, but not those that were empty before.
+    const QVector<LayoutSheet> before = m_model->sheets();
+    while (state.sheets.size() > 1 && state.sheets.last().placements.isEmpty()
+           && (state.sheets.size() > before.size() || !before.at(state.sheets.size() - 1).placements.isEmpty()))
+    {
+        state.sheets.removeLast();
+    }
+    replace(state, tr("Arrange unlocked pieces"));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditor::apply(const LayoutState &state)
+{
+    m_model->setState(state);
+    syncScenes();
+    emit changed();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditor::syncScenes()
+{
+    const int count = m_model->sheets().size();
+    while (m_scenes.size() > count)
+    {
+        // The change may come from an event of this very scene.
+        m_scenes.takeLast()->deleteLater();
+    }
     for (LayoutEditorScene *scene : std::as_const(m_scenes))
     {
-        scene->updateProblems();
+        scene->sync();
     }
-    emit changed();
+    while (m_scenes.size() < count)
+    {
+        m_scenes.append(new LayoutEditorScene(this, m_scenes.size()));
+    }
 }

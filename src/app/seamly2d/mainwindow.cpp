@@ -58,6 +58,7 @@
 #include "version.h"
 #include "core/application_2d.h"
 #include "../vwidgets/layout_editor.h"
+#include "../vwidgets/layout_panel.h"
 #include "core/vtooloptionspropertybrowser.h"
 #include "dialogs/dialogs.h"
 #include "dialogs/calculator_dialog.h"
@@ -109,6 +110,7 @@
 #include <QInputDialog>
 #include <QtDebug>
 #include <QMessageBox>
+#include <QSignalBlocker>
 #include <QShowEvent>
 #include <QScrollBar>
 #include <QFileDialog>
@@ -309,6 +311,18 @@ MainWindow::MainWindow(QWidget *parent)
 
         // Show the layout page that is selected in the Layout Pages dock.
         connect(ui->listWidget, &QListWidget::currentRowChanged, this, &MainWindow::showLayoutPages);
+
+        // The tray and the sheet buttons, below the list of sheets.
+        m_layoutPanel = new LayoutPanel(ui->listWidget, this);
+        ui->listWidget->parentWidget()->layout()->addWidget(m_layoutPanel);
+        connect(m_layoutPanel, &LayoutPanel::arrangeAllRequested, this, [this]()
+        {
+            const QVector<LayoutSheet> sheets = layoutModel.sheets();
+            if (!sheets.isEmpty())
+            {
+                arrangeAllPieces(sheets.value(ui->listWidget->currentRow(), sheets.first()).size);
+            }
+        });
 
         // Handle changes made to a measurment file.
         connect(m_watcher, &QFileSystemWatcher::fileChanged, this, &MainWindow::measurementsChanged);
@@ -2074,6 +2088,7 @@ void MainWindow::CleanLayout()
 {
     delete layoutEditor;
     layoutEditor = nullptr;
+    updateLayoutPanel();
     qDeleteAll (scenes);
     scenes.clear();
     shadows.clear();
@@ -2087,6 +2102,7 @@ void MainWindow::CleanLayout()
 //---------------------------------------------------------------------------------------------------------------------
 void MainWindow::PrepareSceneList()
 {
+    updateLayoutPanel();
     for (int i=1; i<=scenes.size(); ++i)
     {
         QListWidgetItem *item = new QListWidgetItem(ScenePreview(i-1), QString::number(i));
@@ -2103,9 +2119,35 @@ void MainWindow::PrepareSceneList()
 //---------------------------------------------------------------------------------------------------------------------
 void MainWindow::updateSceneIcons()
 {
-    for (int i = 0; i < scenes.size() && i < ui->listWidget->count(); ++i)
+    if (scenes.size() == ui->listWidget->count())
     {
-        ui->listWidget->item(i)->setIcon(ScenePreview(i));
+        for (int i = 0; i < scenes.size(); ++i)
+        {
+            ui->listWidget->item(i)->setIcon(ScenePreview(i));
+        }
+        return;
+    }
+
+    // Sheets were added or removed.
+    const int row = qBound(0, ui->listWidget->currentRow(), static_cast<int>(scenes.size()) - 1);
+    {
+        const QSignalBlocker blocker(ui->listWidget);
+        ui->listWidget->clear();
+        for (int i = 0; i < scenes.size(); ++i)
+        {
+            ui->listWidget->addItem(new QListWidgetItem(ScenePreview(i), QString::number(i + 1)));
+        }
+        ui->listWidget->setCurrentRow(row);
+    }
+    showLayoutPages(row);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void MainWindow::updateLayoutPanel()
+{
+    if (m_layoutPanel != nullptr)
+    {
+        m_layoutPanel->setEditor(layoutEditor);
     }
 }
 
@@ -4366,7 +4408,20 @@ void MainWindow::showLayoutMode(bool checked)
             gradationSizes->setVisible(false);
         }
 
+        // The pattern may have changed since the layout was last shown.
+        int newPieces = 0;
+        if (!scenes.isEmpty() && layoutEditor != nullptr)
+        {
+            newPieces = refreshLayoutPieces();
+            updateLayoutPanel();
+            updateSceneIcons();
+        }
         showLayoutPages(ui->listWidget->currentRow());
+        if (newPieces > 0)
+        {
+            QMessageBox::information(this, tr("Layout mode"),
+                                     tr("%n new piece(s) are in the tray.", "", newPieces));
+        }
 
         if (scenes.isEmpty())
         {
@@ -5259,7 +5314,7 @@ void MainWindow::showSavedLayout()
     else if (newPieces > 0)
     {
         QMessageBox::information(this, tr("Layout mode"),
-                                 tr("%n piece(s) not in the saved layout were put on new sheets at the end.", "",
+                                 tr("%n piece(s) not in the saved layout are in the tray.", "",
                                     newPieces));
     }
 }

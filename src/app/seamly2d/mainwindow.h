@@ -97,6 +97,8 @@ class ImageItem;
 class MouseCoordinates;
 class PenToolBar;
 
+class LayoutPanel;
+
 /**
  * @brief The MainWindow class main windows.
  */
@@ -174,6 +176,8 @@ protected:
     virtual bool confirmLayoutOverwrite(const QString &path) override;
     void         updateModifiedState();
     void         showSavedLayout();
+    void         updateLayoutPanel();
+    LayoutPanel *m_layoutPanel{nullptr};
     bool         writeLayout(const QString &patternPath, const QString &previousPatternPath);
     bool         m_patternUnsaved{false};
     /// Drops an automatic layout made for an export, if the pattern has a saved one.

@@ -28,6 +28,7 @@
 #include <QSet>
 #include <QTransform>
 #include <QtMath>
+#include <algorithm>
 #include <cmath>
 
 #include "layout_check.h"
@@ -101,15 +102,9 @@ LayoutModel LayoutModel::fromSaved(const QVector<LayoutSheet> &sheets, const QVe
                                    qreal gap)
 {
     LayoutModel model;
+    model.updatePieces(allPieces, gap);
     model.m_edited = true;
-
-    for (VLayoutPiece piece : allPieces)
-    {
-        // As the autoplacer does.
-        piece.setLayoutGap(gap);
-        piece.SetLayoutAllowancePoints();
-        model.m_pieces.insert(piece.getId(), withoutPlacement(piece));
-    }
+    model.m_unplaced.clear();
 
     QSet<quint32> placed;
     for (const LayoutSheet &saved : sheets)
@@ -124,10 +119,15 @@ LayoutModel LayoutModel::fromSaved(const QVector<LayoutSheet> &sheets, const QVe
                 placed.insert(placement.pieceId);
             }
         }
-        if (!sheet.placements.isEmpty())
+        // A sheet that was saved empty was added on purpose.
+        if (!sheet.placements.isEmpty() || saved.placements.isEmpty())
         {
             model.m_sheets.append(sheet);
         }
+    }
+    if (model.m_sheets.isEmpty() && !sheets.isEmpty())
+    {
+        model.m_sheets.append(LayoutSheet{sheets.first().size, {}});
     }
 
     for (const VLayoutPiece &piece : allPieces)
@@ -142,50 +142,50 @@ LayoutModel LayoutModel::fromSaved(const QVector<LayoutSheet> &sheets, const QVe
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-void LayoutModel::addSheetsForUnplaced(const QSize &size)
+bool LayoutModel::updatePieces(const QVector<VLayoutPiece> &allPieces, qreal gap)
 {
-    LayoutSheet sheet;
-    sheet.size = size;
-    // The spacing outlines already hold the gap. The pixel keeps them from touching.
-    const qreal step = 1;
-    qreal x = 0;
-    qreal y = 0;
-    qreal rowHeight = 0;
-
-    for (const quint32 id : std::as_const(m_unplaced))
+    QHash<quint32, VLayoutPiece> shapes;
+    QVector<quint32> added;
+    for (VLayoutPiece piece : allPieces)
     {
-        const VLayoutPiece piece = m_pieces.value(id);
-        const QRectF rect = layout_check::spacingOutline(piece).boundingRect();
-
-        if (x > 0 && x + rect.width() > size.width())
+        // As the autoplacer does.
+        piece.setLayoutGap(gap);
+        piece.SetLayoutAllowancePoints();
+        const quint32 id = piece.getId();
+        piece = withoutPlacement(piece);
+        if (!m_pieces.contains(id))
         {
-            x = 0;
-            y += rowHeight + step;
-            rowHeight = 0;
+            added.append(id);
         }
-        if (!sheet.placements.isEmpty() && y + rect.height() > size.height())
+        else if (layout_check::outline(m_pieces.value(id)) != layout_check::outline(piece))
         {
-            m_sheets.append(sheet);
-            sheet.placements.clear();
-            x = 0;
-            y = 0;
-            rowHeight = 0;
+            m_edited = true; // An automatic crop no longer fits.
         }
-
-        LayoutPlacement placement;
-        placement.pieceId = id;
-        placement.center  = QPointF(x, y) + piece.pieceBoundingRect().center() - rect.topLeft();
-        sheet.placements.append(placement);
-
-        x += rect.width() + step;
-        rowHeight = qMax(rowHeight, rect.height());
+        shapes.insert(id, piece);
     }
 
-    if (!sheet.placements.isEmpty())
+    const bool removed = shapes.size() - added.size() != m_pieces.size();
+    m_pieces = shapes;
+    for (LayoutSheet &sheet : m_sheets)
     {
-        m_sheets.append(sheet);
+        for (int i = sheet.placements.size() - 1; i >= 0; --i)
+        {
+            if (!m_pieces.contains(sheet.placements.at(i).pieceId))
+            {
+                sheet.placements.removeAt(i);
+            }
+        }
     }
-    m_unplaced.clear();
+    for (int i = m_unplaced.size() - 1; i >= 0; --i)
+    {
+        if (!m_pieces.contains(m_unplaced.at(i)))
+        {
+            m_unplaced.removeAt(i);
+        }
+    }
+    m_unplaced.append(added);
+
+    return removed || !added.isEmpty();
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -304,6 +304,50 @@ void LayoutModel::clear()
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+LayoutState LayoutModel::state() const
+{
+    return {m_sheets, m_unplaced};
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutModel::setState(const LayoutState &state)
+{
+    m_sheets = state.sheets;
+    m_unplaced = state.unplaced;
+    m_edited = true;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+VLayoutPiece LayoutModel::piece(quint32 pieceId) const
+{
+    return m_pieces.value(pieceId);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QVector<quint32> LayoutModel::pieceIds() const
+{
+    QVector<quint32> ids = m_pieces.keys().toVector();
+    std::sort(ids.begin(), ids.end());
+    return ids;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+int LayoutModel::sheetOf(quint32 pieceId) const
+{
+    for (int i = 0; i < m_sheets.size(); ++i)
+    {
+        for (const LayoutPlacement &placement : m_sheets.at(i).placements)
+        {
+            if (placement.pieceId == pieceId)
+            {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 bool LayoutModel::keepsGrain() const
 {
     return m_keepGrain;
@@ -351,8 +395,9 @@ QList<QGraphicsItem *> LayoutModel::paperItems(bool autoCrop, bool textAsPaths) 
     QList<QGraphicsItem *> items;
     for (int i = 0; i < m_sheets.size(); ++i)
     {
-        QGraphicsRectItem *paper = toPaper(m_sheets.at(i), placed.at(i)).getPaperItem(autoCrop, textAsPaths);
-        if (autoCrop && m_edited)
+        QGraphicsRectItem *paper = toPaper(m_sheets.at(i), placed.at(i))
+                                       .getPaperItem(autoCrop && !placed.at(i).isEmpty(), textAsPaths);
+        if (autoCrop && m_edited && !placed.at(i).isEmpty())
         {
             // The autoplacer starts at the top of the sheet, so it crops to the height of the pieces. A piece that
             // has been moved down needs the sheet to reach its lower edge instead.

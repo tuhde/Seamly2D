@@ -151,6 +151,11 @@ protected:
     bool         LayoutSettings(VLayoutGenerator& lGenerator);
     /// @brief Asks whether to go on if pieces of the edited layout overlap or leave their sheet.
     bool         confirmLayoutProblems();
+    /// @brief Runs the autoplacer on all pieces for sheets of the given size, as a step that can be undone.
+    void         arrangeAllPieces(const QSize &sheetSize);
+    /// @brief Gives the layout the current shapes of the pieces in pieceList.
+    /// @return the number of pieces that went to the tray because they are new.
+    int          refreshLayoutPieces();
     int          ContinueIfLayoutStale();
     QString      FileName() const;
     void         setSizeHeightForIndividualM() const;

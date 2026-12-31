@@ -52,6 +52,15 @@ struct Problems
 /// @brief Checks the placed pieces of one sheet.
 Problems check(const QVector<VLayoutPiece> &pieces, const QSize &sheet);
 
+struct Usage
+{
+    qreal length{0}; ///< From the top of the sheet to the lowest point of a piece.
+    qreal area{0};   ///< Area inside the cutting lines of the pieces.
+};
+
+/// @brief How much of one sheet is used.
+Usage usage(const QVector<VLayoutPiece> &pieces);
+
 /// @brief The bounding rects of the two outlines of a piece.
 struct Bounds
 {

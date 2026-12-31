@@ -199,6 +199,26 @@ layout_check::Problems layout_check::check(const QVector<VLayoutPiece> &pieces, 
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+layout_check::Usage layout_check::usage(const QVector<VLayoutPiece> &pieces)
+{
+    Usage result;
+    for (const VLayoutPiece &piece : pieces)
+    {
+        const QPolygonF polygon = outline(piece);
+        result.length = qMax(result.length, polygon.boundingRect().bottom());
+        qreal twice = 0;
+        for (int i = 0; i < polygon.size(); ++i)
+        {
+            const QPointF &a = polygon.at(i);
+            const QPointF &b = polygon.at((i + 1) % polygon.size());
+            twice += a.x() * b.y() - b.x() * a.y();
+        }
+        result.area += qAbs(twice) / 2;
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 QPointF layout_check::snapOffset(const Bounds &moving, const QVector<Bounds> &others, const QSize &sheet,
                                  qreal threshold)
 {
