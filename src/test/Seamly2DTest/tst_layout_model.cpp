@@ -28,6 +28,7 @@
 #include <QGraphicsScene>
 #include <QtTest>
 
+#include "../vlayout/layout_file.h"
 #include "../vlayout/layout_model.h"
 #include "../vlayout/vlayoutgenerator.h"
 #include "../vmisc/def.h"
@@ -406,4 +407,99 @@ void TST_LayoutModel::editorRotationHandle() const
     QVERIFY(qAbs(model.placement(1).angle - 90) < 1);
     QVERIFY(samePoint(model.placement(1).center, center));
     QCOMPARE(editor.undoStack()->count(), 1);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::layoutFileRoundTrip() const
+{
+    QTemporaryDir dir;
+    const QString path = layout_file::pathFor(dir.filePath("shirt.v2.sm2d"));
+    QCOMPARE(path, dir.filePath("shirt.v2.sm2dlayout"));
+
+    LayoutModel model = twoPieces();
+    model.setPlacement(LayoutModel::rotated(model.placement(1), 33.5, QPointF(10, 20)));
+    model.setPlacement(LayoutModel::flipped(model.placement(2), 250));
+
+    LayoutDocument document;
+    document.paperSize = QSizeF(600, 700);
+    document.margins = QMarginsF(1, 2, 3, 4);
+    document.ignoreMargins = true;
+    document.gap = 7.5;
+    document.autoCrop = true;
+    document.sheets = model.sheets();
+
+    QString error;
+    QVERIFY2(layout_file::write(path, document, error), qUtf8Printable(error));
+
+    LayoutDocument loaded;
+    QCOMPARE(layout_file::read(path, loaded), layout_file::Status::Ok);
+    QCOMPARE(loaded.paperSize, document.paperSize);
+    QCOMPARE(loaded.margins, document.margins);
+    QCOMPARE(loaded.ignoreMargins, true);
+    QCOMPARE(loaded.gap, 7.5);
+    QCOMPARE(loaded.autoCrop, true);
+    QCOMPARE(loaded.unitePages, false);
+    QCOMPARE(loaded.sheets.size(), 1);
+    QCOMPARE(loaded.sheets.first().size, QSize(600, 700));
+
+    const LayoutModel restored = LayoutModel::fromSaved(loaded.sheets,
+                                                        {makePiece(1, 100, 200), makePiece(2, 100, 200)}, 7.5);
+    for (const quint32 id : {1u, 2u})
+    {
+        QVERIFY(samePoints(restored.placedPiece(id).getContourPoints(), model.placedPiece(id).getContourPoints()));
+        QCOMPARE(restored.placedPiece(id).isMirror(), model.placedPiece(id).isMirror());
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::layoutFileProblems_data() const
+{
+    QTest::addColumn<QByteArray>("content");
+    QTest::addColumn<int>("status");
+
+    const int damaged = static_cast<int>(layout_file::Status::Damaged);
+    QTest::newRow("empty") << QByteArray() << damaged;
+    QTest::newRow("not json") << QByteArray("<layout/>") << damaged;
+    QTest::newRow("other format") << QByteArray(R"({"format":"x","version":1})") << damaged;
+    QTest::newRow("incomplete") << QByteArray(R"({"format":"seamly2dlayout","version":1})") << damaged;
+    QTest::newRow("newer") << QByteArray(R"({"format":"seamly2dlayout","version":2})")
+                           << static_cast<int>(layout_file::Status::Newer);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::layoutFileProblems() const
+{
+    QFETCH(QByteArray, content);
+    QFETCH(int, status);
+
+    QTemporaryDir dir;
+    const QString path = dir.filePath("broken.sm2dlayout");
+    LayoutDocument document;
+    QCOMPARE(layout_file::read(path, document), layout_file::Status::Missing);
+
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(content);
+    file.close();
+
+    QCOMPARE(static_cast<int>(layout_file::read(path, document)), status);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::savedPiecesAreMatchedById() const
+{
+    const QVector<LayoutSheet> saved = twoPieces().sheets();
+
+    // Piece 2 was deleted from the pattern, and 3 and 4 are new.
+    LayoutModel model = LayoutModel::fromSaved(saved, {makePiece(4, 400, 500), makePiece(1, 100, 200),
+                                                       makePiece(3, 400, 500)}, 5);
+    QCOMPARE(model.sheets().size(), 1);
+    QCOMPARE(model.sheets().first().placements.size(), 1);
+    QCOMPARE(model.placement(1).center, saved.first().placements.first().center);
+    QCOMPARE(model.unplacedPieces(), (QVector<quint32>{4, 3}));
+
+    model.addSheetsForUnplaced(QSize(600, 700), 5);
+    QVERIFY(model.unplacedPieces().isEmpty());
+    QCOMPARE(model.sheets().size(), 3); // Each of the new pieces needs a sheet of its own.
+    QVERIFY(QRectF(0, 0, 600, 700).contains(model.placedPiece(3).pieceBoundingRect()));
 }

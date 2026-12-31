@@ -204,28 +204,24 @@ bool MainWindowsNoGUI::LayoutSettings(VLayoutGenerator& lGenerator)
     switch (lGenerator.State())
     {
         case LayoutErrors::NoError:
+            // Running the autoplacer again replaces a layout that was saved or edited.
+            m_layoutReplaced = hasUnsavedLayout()
+                               || (!m_layoutProtected && QFileInfo::exists(layout_file::pathFor(qApp->getFilePath())));
             CleanLayout();
             layoutModel = LayoutModel::fromArrangement(lGenerator.getSheetSizes(), lGenerator.getAllPieces(),
                                                        pieceList);
             isAutoCrop = lGenerator.GetAutoCrop();
             m_textAsPaths = lGenerator.isTextAsPaths();
             buildLayoutScenes();
-            if (Application2D::isGUIMode())
-            {
-                layoutEditor = new LayoutEditor(&layoutModel, this);
-                connect(layoutEditor, &LayoutEditor::changed, this, [this]()
-                {
-                    qDeleteAll(scenes);
-                    buildLayoutScenes();
-                    updateSceneIcons();
-                });
-            }
+            m_layoutGap = lGenerator.getLayoutGap();
+            createLayoutEditor();
             PrepareSceneList();
             ignoreMargins = not lGenerator.IsUsePrinterFields();
             margins = lGenerator.GetPrinterFields();
             paperSize = QSizeF(lGenerator.GetPaperWidth(), lGenerator.GetPaperHeight());
             isUnitePages = lGenerator.IsUnitePages();
             isLayoutStale = false;
+            layoutModifiedChanged();
             if (Application2D::isGUIMode())
             {
                 QApplication::alert(this);
@@ -245,6 +241,126 @@ bool MainWindowsNoGUI::LayoutSettings(VLayoutGenerator& lGenerator)
     }
     return true;
 }
+//---------------------------------------------------------------------------------------------------------------------
+void MainWindowsNoGUI::createLayoutEditor()
+{
+    if (!Application2D::isGUIMode())
+    {
+        return;
+    }
+
+    layoutEditor = new LayoutEditor(&layoutModel, this);
+    connect(layoutEditor, &LayoutEditor::changed, this, [this]()
+    {
+        qDeleteAll(scenes);
+        buildLayoutScenes();
+        updateSceneIcons();
+        layoutModifiedChanged();
+    });
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+bool MainWindowsNoGUI::hasUnsavedLayout() const
+{
+    return m_layoutReplaced || (layoutEditor != nullptr && !layoutEditor->undoStack()->isClean());
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void MainWindowsNoGUI::forgetLayoutState()
+{
+    m_layoutReplaced = false;
+    m_layoutProtected = false;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+bool MainWindowsNoGUI::saveLayout(const QString &patternPath, const QString &previousPatternPath, QString &error)
+{
+    const QString path = layout_file::pathFor(patternPath);
+
+    if (layoutModel.sheets().isEmpty())
+    {
+        const QString previous = layout_file::pathFor(previousPatternPath);
+        if (previous.isEmpty() || previous == path || !QFileInfo::exists(previous))
+        {
+            return true;
+        }
+        QFile::remove(path);
+        QFile file(previous);
+        if (!file.copy(path))
+        {
+            error = file.errorString();
+            return false;
+        }
+        return true;
+    }
+
+    // A file that couldn't be read belongs to the pattern it was found next to.
+    if (m_layoutProtected && path == layout_file::pathFor(previousPatternPath) && !confirmLayoutOverwrite(path))
+    {
+        error = tr("The layout file was not overwritten.");
+        return false;
+    }
+
+    LayoutDocument document;
+    document.paperSize     = paperSize;
+    document.margins       = margins;
+    document.ignoreMargins = ignoreMargins;
+    document.gap           = m_layoutGap;
+    document.autoCrop      = isAutoCrop;
+    document.unitePages    = isUnitePages;
+    document.textAsPaths   = m_textAsPaths;
+    document.sheets        = layoutModel.sheets();
+
+    if (!layout_file::write(path, document, error))
+    {
+        return false;
+    }
+
+    forgetLayoutState();
+    if (layoutEditor != nullptr)
+    {
+        layoutEditor->undoStack()->setClean();
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+layout_file::Status MainWindowsNoGUI::loadLayout(const QString &patternPath, int &newPieces)
+{
+    newPieces = 0;
+    LayoutDocument document;
+    const layout_file::Status status = patternPath.isEmpty()
+        ? layout_file::Status::Missing
+        : layout_file::read(layout_file::pathFor(patternPath), document);
+
+    m_layoutProtected = status == layout_file::Status::Damaged || status == layout_file::Status::Newer;
+    if (status != layout_file::Status::Ok || document.sheets.isEmpty())
+    {
+        return status == layout_file::Status::Ok ? layout_file::Status::Missing : status;
+    }
+
+    CleanLayout();
+    layoutModel = LayoutModel::fromSaved(document.sheets, pieceList, document.gap);
+    newPieces = layoutModel.unplacedPieces().size();
+    layoutModel.addSheetsForUnplaced(document.sheets.first().size, document.gap);
+
+    paperSize        = document.paperSize;
+    margins          = document.margins;
+    ignoreMargins    = document.ignoreMargins;
+    m_layoutGap      = document.gap;
+    isAutoCrop       = document.autoCrop;
+    isUnitePages     = document.unitePages;
+    m_textAsPaths    = document.textAsPaths;
+    isLayoutStale    = false;
+    m_layoutReplaced = newPieces > 0;
+
+    buildLayoutScenes();
+    createLayoutEditor();
+    PrepareSceneList();
+    layoutModifiedChanged();
+    return status;
+}
+
 //---------------------------------------------------------------------------------------------------------------------
 void MainWindowsNoGUI::buildLayoutScenes()
 {

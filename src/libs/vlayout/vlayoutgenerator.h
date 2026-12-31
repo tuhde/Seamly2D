@@ -80,6 +80,7 @@ public:
 
     void         setPieces(const QVector<VLayoutPiece> &details);
     void         setLayoutGap(qreal width);
+    qreal        getLayoutGap() const;
     void         setCaseType(Cases caseType);
     int          PieceCount();
 

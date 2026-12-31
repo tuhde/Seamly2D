@@ -57,6 +57,7 @@
 #include <QPrinter>
 #include <QToolButton>
 
+#include "../vlayout/layout_file.h"
 #include "../vlayout/layout_model.h"
 #include "../vlayout/vlayoutpiece.h"
 #include "xml/vpattern.h"
@@ -138,6 +139,14 @@ protected:
     virtual void CleanLayout()=0;
     virtual void PrepareSceneList()=0;
     virtual void updateSceneIcons() {}
+    virtual void layoutModifiedChanged() {}
+    virtual bool confirmLayoutOverwrite(const QString &path) { Q_UNUSED(path) return false; }
+
+    bool                hasUnsavedLayout() const;
+    /// Writes the layout next to the pattern. If none is loaded, the one of the previous pattern path is copied.
+    bool                saveLayout(const QString &patternPath, const QString &previousPatternPath, QString &error);
+    layout_file::Status loadLayout(const QString &patternPath, int &newPieces);
+    void                forgetLayoutState();
     QIcon        ScenePreview(int i) const;
     bool         LayoutSettings(VLayoutGenerator& lGenerator);
     int          ContinueIfLayoutStale();
@@ -156,7 +165,12 @@ private:
     bool         isUnitePages;
     bool         m_textAsPaths{false};
 
+    qreal        m_layoutGap{0};
+    bool         m_layoutReplaced{false};  /** @brief the layout differs from the file, apart from undoable edits */
+    bool         m_layoutProtected{false}; /** @brief the file couldn't be read, so ask before overwriting it */
+
     void         buildLayoutScenes();
+    void         createLayoutEditor();
 
     QString      layoutPrinterName;
 

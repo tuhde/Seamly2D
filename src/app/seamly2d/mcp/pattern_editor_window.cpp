@@ -685,6 +685,10 @@ McpToolResult PatternEditor::exportLayout(const QJsonObject &arguments)
         request = readExportRequest(arguments, error);
         pieces = MainWindow::preparePiecesForLayout(*qApp->getCurrentData()->DataPieces());
     }
+    if (error.isEmpty() && request.mode == QLatin1String("layout") && window->hasUnsavedLayout())
+    {
+        error = QStringLiteral("The layout has unsaved changes, which the export would replace. Save it first.");
+    }
     // Validated before the user is asked.
     if (error.isEmpty() && request.mode == QLatin1String("layout"))
     {
@@ -762,6 +766,10 @@ McpToolResult PatternEditor::exportLayout(const QJsonObject &arguments)
         catch (const VException &exception)
         {
             error = QStringLiteral("Export failed: %1").arg(exception.ErrorMessage());
+        }
+        if (request.mode == QLatin1String("layout"))
+        {
+            window->restoreSavedLayout();
         }
     }
     const QJsonArray files = error.isEmpty() ? writtenFiles(request, started) : QJsonArray();

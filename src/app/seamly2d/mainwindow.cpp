@@ -4370,6 +4370,11 @@ void MainWindow::showLayoutMode(bool checked)
 
         if (scenes.isEmpty())
         {
+            showSavedLayout();
+        }
+
+        if (scenes.isEmpty())
+        {
             ui->layoutSettings_ToolButton->click();
         }
 
@@ -4506,6 +4511,14 @@ bool MainWindow::Save()
     }
     else
     {
+        // Layout edits don't change the pattern file.
+        if (!m_patternUnsaved && hasUnsavedLayout())
+        {
+            const bool saved = writeLayout(qApp->getFilePath(), qApp->getFilePath());
+            updateModifiedState();
+            return saved;
+        }
+
         if (m_curFileFormatVersion < VPatternConverter::PatternMaxVer
                 && not ContinueFormatRewrite(m_curFileFormatVersionStr, VPatternConverter::PatternMaxVerStr))
         {
@@ -4623,6 +4636,10 @@ void MainWindow::Open()
 void MainWindow::Clear()
 {
     qCDebug(vMainWindow, "Resetting main window.");
+    delete layoutEditor; // Its undo stack must not count as unsaved from here on.
+    layoutEditor = nullptr;
+    forgetLayoutState();
+    m_patternUnsaved = false;
     m_lock.reset();
     qCDebug(vMainWindow, "Unlocked pattern file.");
     showDraftMode(true);
@@ -5157,10 +5174,93 @@ void MainWindow::patternChangesWereSaved(bool saved)
 {
     if (guiEnabled)
     {
-        const bool state = doc->IsModified() || !saved;
-        setWindowModified(state);
-        not patternReadOnly ? ui->save_Action->setEnabled(state): ui->save_Action->setEnabled(false);
+        m_patternUnsaved = doc->IsModified() || !saved;
+        updateModifiedState();
         isLayoutStale = true;
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void MainWindow::updateModifiedState()
+{
+    const bool state = m_patternUnsaved || hasUnsavedLayout();
+    setWindowModified(state);
+    ui->save_Action->setEnabled(state && !patternReadOnly);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void MainWindow::layoutModifiedChanged()
+{
+    if (guiEnabled)
+    {
+        updateModifiedState();
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+bool MainWindow::confirmLayoutOverwrite(const QString &path)
+{
+    return QMessageBox::question(this, tr("Save layout"),
+                                 tr("The layout file %1 could not be read. Do you want to overwrite it?")
+                                     .arg(QDir::toNativeSeparators(path)),
+                                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+bool MainWindow::writeLayout(const QString &patternPath, const QString &previousPatternPath)
+{
+    QString error;
+    const bool result = saveLayout(patternPath, previousPatternPath, error);
+    if (!result)
+    {
+        qCWarning(vMainWindow, "Could not save the layout. %s", qUtf8Printable(error));
+        QMessageBox::warning(this, tr("Save layout"), tr("Could not save the layout.") + QLatin1Char('\n') + error);
+    }
+    return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void MainWindow::restoreSavedLayout()
+{
+    if (!QFileInfo::exists(layout_file::pathFor(qApp->getFilePath())))
+    {
+        return;
+    }
+
+    CleanLayout();
+    layoutModel.clear();
+    forgetLayoutState();
+    if (doc->getDraftStage() == Draw::Layout)
+    {
+        showSavedLayout();
+        showLayoutPages(ui->listWidget->currentRow());
+    }
+    updateModifiedState();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+// Shows the layout saved with the pattern. Without one the layout stays empty.
+void MainWindow::showSavedLayout()
+{
+    int newPieces = 0;
+    const layout_file::Status status = loadLayout(qApp->getFilePath(), newPieces);
+    const QString path = QDir::toNativeSeparators(layout_file::pathFor(qApp->getFilePath()));
+
+    if (status == layout_file::Status::Damaged)
+    {
+        QMessageBox::warning(this, tr("Layout mode"), tr("The layout file %1 is damaged. A new layout is made "
+                                                         "instead.").arg(path));
+    }
+    else if (status == layout_file::Status::Newer)
+    {
+        QMessageBox::warning(this, tr("Layout mode"), tr("The layout file %1 was saved by a newer version of "
+                                                         "Seamly2D. A new layout is made instead.").arg(path));
+    }
+    else if (newPieces > 0)
+    {
+        QMessageBox::information(this, tr("Layout mode"),
+                                 tr("%n piece(s) not in the saved layout were put on new sheets at the end.", "",
+                                    newPieces));
     }
 }
 
@@ -5566,6 +5666,8 @@ bool MainWindow::SavePattern(const QString &fileName, QString &error)
     {
         if (tempInfo.suffix() != QLatin1String("autosave"))
         {
+            // A failure is reported to the user and leaves the layout unsaved.
+            writeLayout(fileName, qApp->getFilePath());
             setCurrentFile(fileName);
             setStatusMessage(tr("File saved"));
             qCDebug(vMainWindow, "File %s saved.", qUtf8Printable(fileName));
@@ -5693,9 +5795,11 @@ bool MainWindow::MaybeSave()
 {
     if (this->isWindowModified() && guiEnabled)
     {
-        QScopedPointer<QMessageBox> messageBox(new QMessageBox(tr("Unsaved changes"),
-                                                               tr("The pattern has been modified.\n"
-                                                                  "Do you want to save your changes?"),
+        const QString changed = m_patternUnsaved ? tr("The pattern has been modified.\n"
+                                                      "Do you want to save your changes?")
+                                                 : tr("The layout has been modified.\n"
+                                                      "Do you want to save your changes?");
+        QScopedPointer<QMessageBox> messageBox(new QMessageBox(tr("Unsaved changes"), changed,
                                                                QMessageBox::Warning, QMessageBox::Yes, QMessageBox::No,
                                                                QMessageBox::Cancel, this, Qt::Sheet));
 
@@ -5715,14 +5819,8 @@ bool MainWindow::MaybeSave()
         switch (ret)
         {
             case QMessageBox::Yes:
-                if (patternReadOnly)
-                {
-                    return SaveAs();
-                }
-                else
-                {
-                    return Save();
-                }
+                // Don't go on if the layout couldn't be saved.
+                return (patternReadOnly ? SaveAs() : Save()) && !hasUnsavedLayout();
             case QMessageBox::No:
                 return true;
             case QMessageBox::Cancel:

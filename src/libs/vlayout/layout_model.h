@@ -41,6 +41,7 @@ struct LayoutPlacement
     QPointF center{};         ///< Center of the piece's bounding rect, in sheet coordinates.
     qreal   angle{0};         ///< Degrees, as used by QTransform::rotate(). Applied after mirroring.
     bool    mirrored{false};  ///< The piece is flipped left to right, before it is rotated.
+    bool    locked{false};    ///< Kept in the layout file. Locking is not offered yet.
 };
 
 struct LayoutSheet
@@ -61,6 +62,14 @@ public:
     static LayoutModel fromArrangement(const QVector<QSize> &sheetSizes,
                                        const QVector<QVector<VLayoutPiece>> &arranged,
                                        const QVector<VLayoutPiece> &allPieces);
+
+    /// @brief Builds a model from saved sheets. Pieces are matched by ID: saved pieces that are no longer in
+    /// allPieces are dropped, as are sheets left empty, and pieces that were not saved are listed as unplaced.
+    static LayoutModel fromSaved(const QVector<LayoutSheet> &sheets, const QVector<VLayoutPiece> &allPieces,
+                                 qreal gap);
+
+    /// @brief Puts the unplaced pieces side by side on new sheets of the given size.
+    void addSheetsForUnplaced(const QSize &size, qreal gap);
 
     static LayoutPlacement placementOf(const VLayoutPiece &piece);
     static VLayoutPiece    applyPlacement(const VLayoutPiece &piece, const LayoutPlacement &placement);

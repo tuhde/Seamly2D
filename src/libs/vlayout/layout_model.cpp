@@ -96,6 +96,94 @@ LayoutModel LayoutModel::fromArrangement(const QVector<QSize> &sheetSizes,
     return model;
 }
 
+LayoutModel LayoutModel::fromSaved(const QVector<LayoutSheet> &sheets, const QVector<VLayoutPiece> &allPieces,
+                                   qreal gap)
+{
+    LayoutModel model;
+    model.m_edited = true;
+
+    for (VLayoutPiece piece : allPieces)
+    {
+        // As the autoplacer does.
+        piece.setLayoutGap(gap);
+        piece.SetLayoutAllowancePoints();
+        model.m_pieces.insert(piece.getId(), withoutPlacement(piece));
+    }
+
+    QSet<quint32> placed;
+    for (const LayoutSheet &saved : sheets)
+    {
+        LayoutSheet sheet;
+        sheet.size = saved.size;
+        for (const LayoutPlacement &placement : saved.placements)
+        {
+            if (model.m_pieces.contains(placement.pieceId))
+            {
+                sheet.placements.append(placement);
+                placed.insert(placement.pieceId);
+            }
+        }
+        if (!sheet.placements.isEmpty())
+        {
+            model.m_sheets.append(sheet);
+        }
+    }
+
+    for (const VLayoutPiece &piece : allPieces)
+    {
+        if (!placed.contains(piece.getId()))
+        {
+            model.m_unplaced.append(piece.getId());
+        }
+    }
+
+    return model;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutModel::addSheetsForUnplaced(const QSize &size, qreal gap)
+{
+    LayoutSheet sheet;
+    sheet.size = size;
+    qreal x = gap;
+    qreal y = gap;
+    qreal rowHeight = 0;
+
+    for (const quint32 id : std::as_const(m_unplaced))
+    {
+        const QRectF rect = m_pieces.value(id).pieceBoundingRect();
+
+        if (x > gap && x + rect.width() > size.width())
+        {
+            x = gap;
+            y += rowHeight + gap;
+            rowHeight = 0;
+        }
+        if (!sheet.placements.isEmpty() && y + rect.height() > size.height())
+        {
+            m_sheets.append(sheet);
+            sheet.placements.clear();
+            x = gap;
+            y = gap;
+            rowHeight = 0;
+        }
+
+        LayoutPlacement placement;
+        placement.pieceId = id;
+        placement.center  = QPointF(x + rect.width() / 2, y + rect.height() / 2);
+        sheet.placements.append(placement);
+
+        x += rect.width() + gap;
+        rowHeight = qMax(rowHeight, rect.height());
+    }
+
+    if (!sheet.placements.isEmpty())
+    {
+        m_sheets.append(sheet);
+    }
+    m_unplaced.clear();
+}
+
 //---------------------------------------------------------------------------------------------------------------------
 LayoutPlacement LayoutModel::placementOf(const VLayoutPiece &piece)
 {

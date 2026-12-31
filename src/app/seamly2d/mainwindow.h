@@ -170,6 +170,14 @@ protected:
     virtual void CleanLayout() override;
     virtual void PrepareSceneList() override;
     virtual void updateSceneIcons() override;
+    virtual void layoutModifiedChanged() override;
+    virtual bool confirmLayoutOverwrite(const QString &path) override;
+    void         updateModifiedState();
+    void         showSavedLayout();
+    bool         writeLayout(const QString &patternPath, const QString &previousPatternPath);
+    bool         m_patternUnsaved{false};
+    /// Drops an automatic layout made for an export, if the pattern has a saved one.
+    void         restoreSavedLayout();
     virtual void exportToCSVData(const QString &fileName, const DialogExportToCSV &dialog) final;
     void         handleExportToCSV();
     void         handleExportFinalMeasurementsToCSV();

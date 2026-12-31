@@ -44,6 +44,10 @@ private slots:
     void editorDragAndUndo() const;
     void editorKeys() const;
     void editorRotationHandle() const;
+    void layoutFileRoundTrip() const;
+    void layoutFileProblems_data() const;
+    void layoutFileProblems() const;
+    void savedPiecesAreMatchedById() const;
 };
 
 #endif // TST_LAYOUT_MODEL_H

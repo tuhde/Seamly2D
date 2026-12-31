@@ -118,6 +118,14 @@ void VLayoutGenerator::setLayoutGap(qreal width)
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+/// @brief getLayoutGap gets the layout gap width.
+//---------------------------------------------------------------------------------------------------------------------
+qreal VLayoutGenerator::getLayoutGap() const
+{
+    return m_bank->getLayoutGap();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 /// @brief setCaseType sets the case type.
 ///
 /// This method sets the case type for choosing the next workpiece
