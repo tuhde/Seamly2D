@@ -48,6 +48,13 @@ private slots:
     void layoutFileProblems_data() const;
     void layoutFileProblems() const;
     void savedPiecesAreMatchedById() const;
+    void overlapAndOffSheet() const;
+    void autoplacerResultHasNoProblems_data() const;
+    void autoplacerResultHasNoProblems() const;
+    void snapping() const;
+    void editorMarksProblems() const;
+    void editorDragSnaps() const;
+    void editorRespectsFlippingAndGrain() const;
 };
 
 #endif // TST_LAYOUT_MODEL_H

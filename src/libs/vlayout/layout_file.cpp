@@ -140,6 +140,7 @@ bool layout_file::write(const QString &path, const LayoutDocument &document, QSt
                            {"autoCrop", document.autoCrop},
                            {"unitePages", document.unitePages},
                            {"textAsPaths", document.textAsPaths},
+                           {"keepGrain", document.keepGrain},
                            {"sheets", sheets}};
 
     const QByteArray data = QJsonDocument(root).toJson();
@@ -196,6 +197,7 @@ layout_file::Status layout_file::read(const QString &path, LayoutDocument &docum
     {
         return Status::Damaged;
     }
+    result.keepGrain = root.value(QLatin1String("keepGrain")).toBool();
     result.paperSize = QSizeF(width, height);
     result.margins   = QMarginsF(left, top, right, bottom);
 

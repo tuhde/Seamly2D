@@ -204,12 +204,15 @@ bool MainWindowsNoGUI::LayoutSettings(VLayoutGenerator& lGenerator)
     switch (lGenerator.State())
     {
         case LayoutErrors::NoError:
+        {
             // Running the autoplacer again replaces a layout that was saved or edited.
             m_layoutReplaced = hasUnsavedLayout()
                                || (!m_layoutProtected && QFileInfo::exists(layout_file::pathFor(qApp->getFilePath())));
+            const bool keepGrain = layoutModel.keepsGrain();
             CleanLayout();
             layoutModel = LayoutModel::fromArrangement(lGenerator.getSheetSizes(), lGenerator.getAllPieces(),
                                                        pieceList);
+            layoutModel.setKeepGrain(keepGrain);
             isAutoCrop = lGenerator.GetAutoCrop();
             m_textAsPaths = lGenerator.isTextAsPaths();
             buildLayoutScenes();
@@ -227,6 +230,7 @@ bool MainWindowsNoGUI::LayoutSettings(VLayoutGenerator& lGenerator)
                 QApplication::alert(this);
             }
             break;
+        }
         case LayoutErrors::ProcessStoped:
         case LayoutErrors::PrepareLayoutError:
         case LayoutErrors::EmptyPaperError:
@@ -257,6 +261,27 @@ void MainWindowsNoGUI::createLayoutEditor()
         updateSceneIcons();
         layoutModifiedChanged();
     });
+    connect(layoutEditor, &LayoutEditor::optionsChanged, this, [this]()
+    {
+        m_layoutReplaced = true; // Unsaved, and not something that can be undone.
+        layoutModifiedChanged();
+    });
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+bool MainWindowsNoGUI::confirmLayoutProblems()
+{
+    // Without an editor the layout comes straight from the autoplacer.
+    const int count = layoutEditor == nullptr ? 0 : layoutEditor->problemCount();
+    if (count == 0)
+    {
+        return true;
+    }
+
+    const QString text = tr("Pieces that overlap, are closer than the gap allows or reach over the edge of their "
+                            "sheet: %1. They are marked red in the layout.\n\nContinue anyway?").arg(count);
+    return QMessageBox::warning(this, tr("Layout problems"), text, QMessageBox::Yes | QMessageBox::No,
+                                QMessageBox::No) == QMessageBox::Yes;
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -310,6 +335,7 @@ bool MainWindowsNoGUI::saveLayout(const QString &patternPath, const QString &pre
     document.unitePages    = isUnitePages;
     document.textAsPaths   = m_textAsPaths;
     document.sheets        = layoutModel.sheets();
+    document.keepGrain     = layoutModel.keepsGrain();
 
     if (!layout_file::write(path, document, error))
     {
@@ -341,8 +367,9 @@ layout_file::Status MainWindowsNoGUI::loadLayout(const QString &patternPath, int
 
     CleanLayout();
     layoutModel = LayoutModel::fromSaved(document.sheets, pieceList, document.gap);
+    layoutModel.setKeepGrain(document.keepGrain);
     newPieces = layoutModel.unplacedPieces().size();
-    layoutModel.addSheetsForUnplaced(document.sheets.first().size, document.gap);
+    layoutModel.addSheetsForUnplaced(document.sheets.first().size);
 
     paperSize        = document.paperSize;
     margins          = document.margins;
@@ -1504,6 +1531,11 @@ void MainWindowsNoGUI::RestoreTextAfterDXF(const QString &placeholder,
 //---------------------------------------------------------------------------------------------------------------------
 void MainWindowsNoGUI::PrintPreview()
 {
+    if (!confirmLayoutProblems())
+    {
+        return;
+    }
+
     if (isLayoutStale)
     {
         if (ContinueIfLayoutStale() == QMessageBox::No)
@@ -1560,6 +1592,10 @@ void MainWindowsNoGUI::PrintPreview()
 //---------------------------------------------------------------------------------------------------------------------
 void MainWindowsNoGUI::LayoutPrint()
 {
+    if (!confirmLayoutProblems())
+    {
+        return;
+    }
     if (isLayoutStale)
     {
         if (ContinueIfLayoutStale() == QMessageBox::No)

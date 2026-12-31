@@ -43,25 +43,7 @@
 namespace
 {
 const qreal snapAngle = 15.0;  // Degrees, while rotating by the handle with Shift held.
-
-//---------------------------------------------------------------------------------------------------------------------
-QPainterPath outlineOf(const VLayoutPiece &piece)
-{
-    QVector<QPointF> points;
-    if (piece.hasSeamAllowance() && !piece.hasSeamAllowanceBuiltIn())
-    {
-        points = piece.getSeamAllowancePoints();
-    }
-    if (points.isEmpty())
-    {
-        points = piece.getContourPoints();
-    }
-
-    QPainterPath path;
-    path.addPolygon(QPolygonF(points));
-    path.closeSubpath();
-    return path;
-}
+const qreal snapDistance = 8.0;  // Screen pixels within which a dragged piece snaps.
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -106,7 +88,11 @@ void LayoutPieceItem::setPiece(const VLayoutPiece &piece)
 {
     setPos(0, 0);
     setTransform(QTransform());
-    setPath(outlineOf(piece));
+    QPainterPath outline;
+    outline.addPolygon(layout_check::outline(piece));
+    outline.closeSubpath();
+    setPath(outline);
+    m_spacingRect = layout_check::spacingOutline(piece).boundingRect();
 
     delete m_drawing;
     m_drawing = piece.GetItem(false);
@@ -115,14 +101,47 @@ void LayoutPieceItem::setPiece(const VLayoutPiece &piece)
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+layout_check::Bounds LayoutPieceItem::bounds() const
+{
+    return {path().boundingRect().translated(pos()), m_spacingRect.translated(pos())};
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutPieceItem::setProblems(bool offSheet, bool overlapping)
+{
+    m_offSheet = offSheet;
+    m_overlapping = overlapping;
+
+    QStringList problems;
+    if (offSheet)
+    {
+        problems.append(QApplication::translate("LayoutPieceItem", "The piece reaches over the edge of the sheet."));
+    }
+    if (overlapping)
+    {
+        problems.append(QApplication::translate("LayoutPieceItem",
+                                                "The piece overlaps another one or is closer than the gap allows."));
+    }
+    setToolTip(problems.join(QLatin1Char('\n')));
+    update();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+bool LayoutPieceItem::hasProblem() const
+{
+    return m_offSheet || m_overlapping;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 void LayoutPieceItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget)
 {
     Q_UNUSED(widget)
 
-    if (option->state & QStyle::State_Selected)
+    const bool selected = option->state & QStyle::State_Selected;
+    if (selected || hasProblem())
     {
-        QColor fill = QApplication::palette().color(QPalette::Highlight);
-        QPen pen(fill, 2);
+        QColor fill = hasProblem() ? QColor(Qt::red) : QApplication::palette().color(QPalette::Highlight);
+        QPen pen(fill, selected ? 2 : 1);
         pen.setCosmetic(true);
         fill.setAlpha(50);
         painter->setPen(pen);
@@ -135,6 +154,7 @@ void LayoutPieceItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *o
 LayoutEditorScene::LayoutEditorScene(LayoutEditor *editor, int sheet)
     : VMainGraphicsScene(editor)
     , m_editor(editor)
+    , m_sheet(sheet)
 {
     const LayoutSheet layoutSheet = editor->model().sheets().at(sheet);
     const QRectF rect(QPointF(0, 0), QSizeF(layoutSheet.size));
@@ -160,6 +180,7 @@ LayoutEditorScene::LayoutEditorScene(LayoutEditor *editor, int sheet)
         m_items.insert(placement.pieceId, item);
     }
 
+    updateProblems();
     setSceneRect(rect.adjusted(-20, -40, 20, 20));
     connect(this, &QGraphicsScene::selectionChanged, this, &LayoutEditorScene::updateRotationHandle);
 }
@@ -212,6 +233,11 @@ void LayoutEditorScene::moveSelected(const QPointF &offset)
 // Several pieces turn around their common center, as if they were one.
 void LayoutEditorScene::rotateSelected(qreal degrees)
 {
+    if (m_editor->model().keepsGrain() && !qFuzzyIsNull(std::remainder(degrees, 180.0)))
+    {
+        return;
+    }
+
     const QPointF pivot = selectionCenter();
     QVector<LayoutPlacement> placements;
     for (const LayoutPieceItem *item : selectedPieces())
@@ -224,6 +250,11 @@ void LayoutEditorScene::rotateSelected(qreal degrees)
 //---------------------------------------------------------------------------------------------------------------------
 void LayoutEditorScene::flipSelected()
 {
+    if (!canFlipSelected())
+    {
+        return;
+    }
+
     const qreal axis = selectionCenter().x();
     QVector<LayoutPlacement> placements;
     for (const LayoutPieceItem *item : selectedPieces())
@@ -231,6 +262,75 @@ void LayoutEditorScene::flipSelected()
         placements.append(LayoutModel::flipped(m_editor->model().placement(item->pieceId()), axis));
     }
     m_editor->change(placements, tr("Mirror pieces"));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+bool LayoutEditorScene::canFlipSelected() const
+{
+    for (const LayoutPieceItem *item : selectedPieces())
+    {
+        const VLayoutPiece piece = m_editor->model().placedPiece(item->pieceId());
+        // Flipping a piece back is allowed.
+        if (piece.IsForbidFlipping() && !piece.isMirror())
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditorScene::updateProblems()
+{
+    const QSize size = m_editor->model().sheets().at(m_sheet).size;
+    const layout_check::Problems problems = layout_check::check(m_editor->model().pieces().at(m_sheet), size);
+    for (LayoutPieceItem *item : std::as_const(m_items))
+    {
+        item->setProblems(problems.offSheet.contains(item->pieceId()),
+                          problems.overlapping.contains(item->pieceId()));
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditorScene::snapDraggedPieces(const QWidget *viewport)
+{
+    const auto *view = viewport ? qobject_cast<const QGraphicsView *>(viewport->parentWidget()) : nullptr;
+    if (view == nullptr)
+    {
+        return;
+    }
+
+    layout_check::Bounds moving;
+    QVector<layout_check::Bounds> others;
+    QList<LayoutPieceItem *> dragged;
+    for (LayoutPieceItem *item : std::as_const(m_items))
+    {
+        const layout_check::Bounds bounds = item->bounds();
+        if (item->isSelected())
+        {
+            dragged.append(item);
+            moving.outline = moving.outline.united(bounds.outline);
+            moving.spacing = moving.spacing.united(bounds.spacing);
+        }
+        else
+        {
+            others.append(bounds);
+        }
+    }
+
+    // Nothing has moved while a rubber band is drawn.
+    if (dragged.isEmpty() || dragged.first()->pos().isNull())
+    {
+        return;
+    }
+
+    const qreal threshold = snapDistance / QLineF(0, 0, view->transform().m11(), view->transform().m12()).length();
+    const QPointF offset = layout_check::snapOffset(moving, others,
+                                                    m_editor->model().sheets().at(m_sheet).size, threshold);
+    for (LayoutPieceItem *item : std::as_const(dragged))
+    {
+        item->moveBy(offset.x(), offset.y());
+    }
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -378,7 +478,11 @@ void LayoutEditorScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
     {
         // QLineF measures counterclockwise, QTransform turns clockwise on screen.
         m_turn = m_startAngle - QLineF(m_pivot, event->scenePos()).angle();
-        if (event->modifiers() & Qt::ShiftModifier)
+        if (m_editor->model().keepsGrain())
+        {
+            m_turn = std::round(m_turn / 180.0) * 180.0;
+        }
+        else if (event->modifiers() & Qt::ShiftModifier)
         {
             m_turn = std::round(m_turn / snapAngle) * snapAngle;
         }
@@ -396,6 +500,12 @@ void LayoutEditorScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
     }
 
     VMainGraphicsScene::mouseMoveEvent(event);
+
+    // Qt places the dragged items anew from the mouse position on each move, so the snapping does not add up.
+    if (m_editor->isSnapping() && (event->buttons() & Qt::LeftButton))
+    {
+        snapDraggedPieces(event->widget());
+    }
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -453,10 +563,21 @@ void LayoutEditorScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
     QAction *half = menu.addAction(tr("Rotate 180°") + QStringLiteral("\tE"));
     QAction *byAngle = menu.addAction(tr("Rotate by angle…"));
     QAction *flip = menu.addAction(tr("Mirror") + QStringLiteral("\tM"));
-    for (QAction *action : {clockwise, counterclockwise, half, byAngle, flip})
+    const bool selected = !selectedPieces().isEmpty();
+    const bool keepGrain = m_editor->model().keepsGrain();
+    for (QAction *action : {clockwise, counterclockwise, byAngle})
     {
-        action->setEnabled(!selectedPieces().isEmpty());
+        action->setEnabled(selected && !keepGrain);
     }
+    half->setEnabled(selected);
+    flip->setEnabled(selected && canFlipSelected());
+    menu.addSeparator();
+    QAction *snap = menu.addAction(tr("Snap to sheet and pieces"));
+    snap->setCheckable(true);
+    snap->setChecked(m_editor->isSnapping());
+    QAction *grain = menu.addAction(tr("Keep grain direction (rotate by 180° only)"));
+    grain->setCheckable(true);
+    grain->setChecked(keepGrain);
     menu.addSeparator();
     QAction *undo = m_editor->undoStack()->createUndoAction(&menu, tr("Undo"));
     QAction *redo = m_editor->undoStack()->createRedoAction(&menu, tr("Redo"));
@@ -488,6 +609,14 @@ void LayoutEditorScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event)
     else if (chosen == flip)
     {
         flipSelected();
+    }
+    else if (chosen == snap)
+    {
+        m_editor->setSnapping(snap->isChecked());
+    }
+    else if (chosen == grain)
+    {
+        m_editor->setKeepGrain(grain->isChecked());
     }
     event->accept();
 }
@@ -528,6 +657,41 @@ const LayoutModel &LayoutEditor::model() const
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+int LayoutEditor::problemCount() const
+{
+    int count = 0;
+    const QVector<LayoutSheet> sheets = m_model->sheets();
+    const QVector<QVector<VLayoutPiece>> pieces = m_model->pieces();
+    for (int i = 0; i < sheets.size(); ++i)
+    {
+        count += layout_check::check(pieces.at(i), sheets.at(i).size).pieces().size();
+    }
+    return count;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+bool LayoutEditor::isSnapping() const
+{
+    return m_snapping;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditor::setSnapping(bool snapping)
+{
+    m_snapping = snapping;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutEditor::setKeepGrain(bool keep)
+{
+    if (keep != m_model->keepsGrain())
+    {
+        m_model->setKeepGrain(keep);
+        emit optionsChanged();
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 void LayoutEditor::change(const QVector<LayoutPlacement> &placements, const QString &text)
 {
     if (placements.isEmpty())
@@ -557,6 +721,10 @@ void LayoutEditor::apply(const QVector<LayoutPlacement> &placements)
                 scene->updateRotationHandle();
             }
         }
+    }
+    for (LayoutEditorScene *scene : std::as_const(m_scenes))
+    {
+        scene->updateProblems();
     }
     emit changed();
 }

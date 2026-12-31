@@ -69,7 +69,7 @@ public:
                                  qreal gap);
 
     /// @brief Puts the unplaced pieces side by side on new sheets of the given size.
-    void addSheetsForUnplaced(const QSize &size, qreal gap);
+    void addSheetsForUnplaced(const QSize &size);
 
     static LayoutPlacement placementOf(const VLayoutPiece &piece);
     static VLayoutPiece    applyPlacement(const VLayoutPiece &piece, const LayoutPlacement &placement);
@@ -81,6 +81,10 @@ public:
     static LayoutPlacement flipped(LayoutPlacement placement, qreal axisX);
 
     void clear();
+
+    /// @brief Whether pieces may only be turned by 180 degrees, so that their grain keeps its direction.
+    bool keepsGrain() const;
+    void setKeepGrain(bool keep);
 
     /// @brief The placement of a piece that lies on a sheet.
     LayoutPlacement placement(quint32 pieceId) const;
@@ -101,6 +105,7 @@ private:
     QVector<LayoutSheet>         m_sheets{};
     QVector<quint32>             m_unplaced{};
     QHash<quint32, VLayoutPiece> m_pieces{};   ///< The pieces without any placement applied, by ID.
+    bool                         m_keepGrain{false};
     bool                         m_edited{false}; ///< True once a placement has been changed.
 };
 

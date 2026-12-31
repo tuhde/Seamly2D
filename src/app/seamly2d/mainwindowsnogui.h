@@ -149,6 +149,8 @@ protected:
     void                forgetLayoutState();
     QIcon        ScenePreview(int i) const;
     bool         LayoutSettings(VLayoutGenerator& lGenerator);
+    /// @brief Asks whether to go on if pieces of the edited layout overlap or leave their sheet.
+    bool         confirmLayoutProblems();
     int          ContinueIfLayoutStale();
     QString      FileName() const;
     void         setSizeHeightForIndividualM() const;

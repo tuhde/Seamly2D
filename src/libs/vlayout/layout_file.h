@@ -41,6 +41,7 @@ struct LayoutDocument
     bool                 autoCrop{false};
     bool                 unitePages{false};
     bool                 textAsPaths{false};
+    bool                 keepGrain{false}; ///< Optional in the file.
     QVector<LayoutSheet> sheets{};
 };
 

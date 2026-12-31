@@ -31,6 +31,7 @@
 #include <QVector>
 
 #include "vmaingraphicsscene.h"
+#include "../vlayout/layout_check.h"
 #include "../vlayout/layout_model.h"
 
 class LayoutEditor;
@@ -43,6 +44,11 @@ public:
 
     quint32 pieceId() const;
     void    setPiece(const VLayoutPiece &piece);
+    /// @brief The bounds of the piece where the item is now, also while it is dragged.
+    layout_check::Bounds bounds() const;
+    /// @brief Marks the piece as off the sheet or in the way of another one.
+    void    setProblems(bool offSheet, bool overlapping);
+    bool    hasProblem() const;
 
     virtual void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) override;
 
@@ -50,6 +56,9 @@ private:
     Q_DISABLE_COPY(LayoutPieceItem)
     quint32        m_pieceId{0};
     QGraphicsItem *m_drawing{nullptr};
+    QRectF         m_spacingRect{};
+    bool           m_offSheet{false};
+    bool           m_overlapping{false};
 };
 
 /// @brief The editor of one sheet.
@@ -68,6 +77,10 @@ public:
     void rotateSelected(qreal degrees);
     void flipSelected();
     void updateRotationHandle();
+    /// @brief Checks the sheet and marks the pieces that have a problem.
+    void updateProblems();
+    /// @brief False if a selected piece must not be flipped.
+    bool canFlipSelected() const;
 
 protected:
     virtual bool event(QEvent *event) override;
@@ -80,6 +93,7 @@ protected:
 private:
     Q_DISABLE_COPY(LayoutEditorScene)
     LayoutEditor                      *m_editor;
+    int                                m_sheet;
     QHash<quint32, LayoutPieceItem *>  m_items{};
     QGraphicsPathItem                 *m_handle{nullptr};
     bool                               m_rotating{false};
@@ -89,6 +103,7 @@ private:
 
     bool    handlesKey(const QKeyEvent *event) const;
     QPointF selectionCenter() const;
+    void    snapDraggedPieces(const QWidget *viewport);
 };
 
 /// @brief Owns the editor scenes and the undo stack of a layout. The stack is separate from the pattern's.
@@ -104,11 +119,20 @@ public:
     QUndoStack        *undoStack();
     const LayoutModel &model() const;
 
+    /// @brief The number of pieces that are off their sheet or in the way of another one.
+    int problemCount() const;
+
+    bool isSnapping() const;
+    void setSnapping(bool snapping);
+    /// @brief Restricts rotation to steps of 180 degrees. It is kept with the layout, not on the undo stack.
+    void setKeepGrain(bool keep);
+
     /// @brief Applies new placements as one step that can be undone.
     void change(const QVector<LayoutPlacement> &placements, const QString &text);
 
 signals:
     void changed();
+    void optionsChanged();
 
 private:
     Q_DISABLE_COPY(LayoutEditor)
@@ -116,6 +140,7 @@ private:
 
     LayoutModel                  *m_model;
     QUndoStack                    m_undoStack{};
+    bool                          m_snapping{true};
     QVector<LayoutEditorScene *>  m_scenes{};
 
     void apply(const QVector<LayoutPlacement> &placements);

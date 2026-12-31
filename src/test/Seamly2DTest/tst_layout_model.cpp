@@ -28,6 +28,7 @@
 #include <QGraphicsScene>
 #include <QtTest>
 
+#include "../vlayout/layout_check.h"
 #include "../vlayout/layout_file.h"
 #include "../vlayout/layout_model.h"
 #include "../vlayout/vlayoutgenerator.h"
@@ -498,8 +499,167 @@ void TST_LayoutModel::savedPiecesAreMatchedById() const
     QCOMPARE(model.placement(1).center, saved.first().placements.first().center);
     QCOMPARE(model.unplacedPieces(), (QVector<quint32>{4, 3}));
 
-    model.addSheetsForUnplaced(QSize(600, 700), 5);
+    model.addSheetsForUnplaced(QSize(600, 700));
     QVERIFY(model.unplacedPieces().isEmpty());
     QCOMPARE(model.sheets().size(), 3); // Each of the new pieces needs a sheet of its own.
     QVERIFY(QRectF(0, 0, 600, 700).contains(model.placedPiece(3).pieceBoundingRect()));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::overlapAndOffSheet() const
+{
+    const auto at = [](quint32 id, qreal x, qreal y, qreal gap)
+    {
+        VLayoutPiece piece = makePiece(id, 100, 200);
+        piece.setLayoutGap(gap);
+        piece.SetLayoutAllowancePoints();
+        LayoutPlacement placement;
+        placement.pieceId = id;
+        placement.center  = QPointF(x + 50, y + 100); // x and y are the upper left corner.
+        return LayoutModel::applyPlacement(piece, placement);
+    };
+    const QSize sheet(600, 700);
+
+    // Touching pieces and pieces at the edge are fine.
+    layout_check::Problems problems = layout_check::check({at(1, 0, 0, 0), at(2, 100, 0, 0)}, sheet);
+    QVERIFY(problems.pieces().isEmpty());
+
+    problems = layout_check::check({at(1, 0, 0, 0), at(2, 90, 0, 0), at(3, 300, 0, 0)}, sheet);
+    QCOMPARE(problems.overlapping, QSet<quint32>({1, 2}));
+    QVERIFY(problems.offSheet.isEmpty());
+
+    // The second piece lies in the notch of the L: the bounding rects overlap, the pieces don't.
+    problems = layout_check::check({at(1, 0, 0, 0), at(2, 50, 100, 0)}, sheet);
+    QVERIFY(problems.pieces().isEmpty());
+
+    problems = layout_check::check({at(1, -5, 0, 0), at(2, 300, 505, 0)}, sheet);
+    QCOMPARE(problems.offSheet, QSet<quint32>({1, 2}));
+
+    // One piece inside another, and two in exactly the same place.
+    QCOMPARE(layout_check::check({at(1, 0, 0, 0), at(2, 0, 0, 0)}, sheet).overlapping.size(), 2);
+
+    // With a gap of 5 each piece is enlarged by 5, so they have to be 10 apart. The sheet edge needs no gap.
+    QCOMPARE(layout_check::check({at(1, 0, 0, 5), at(2, 108, 0, 5)}, sheet).overlapping.size(), 2);
+    QVERIFY(layout_check::check({at(1, 0, 0, 5), at(2, 111, 0, 5)}, sheet).pieces().isEmpty());
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::autoplacerResultHasNoProblems_data() const
+{
+    QTest::addColumn<qreal>("gap");
+    QTest::addColumn<int>("increment");
+    QTest::newRow("small gap, 90 degrees") << 2.0 << 90;
+    QTest::newRow("larger gap, 45 degrees") << 12.0 << 45;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::autoplacerResultHasNoProblems() const
+{
+    QFETCH(qreal, gap);
+    QFETCH(int, increment);
+
+    QVector<VLayoutPiece> input;
+    for (quint32 id = 1; id <= 6; ++id)
+    {
+        input.append(makePiece(id, 150 + 20 * id, 350 - 20 * id));
+    }
+
+    VLayoutGenerator generator;
+    generator.setPieces(input);
+    generator.setLayoutGap(gap);
+    generator.SetPaperWidth(600);
+    generator.SetPaperHeight(700);
+    generator.SetShift(50);
+    generator.SetRotate(true);
+    generator.SetRotationIncrease(increment);
+    generator.Generate();
+    QCOMPARE(generator.State(), LayoutErrors::NoError);
+
+    const LayoutModel model = LayoutModel::fromArrangement(generator.getSheetSizes(), generator.getAllPieces(), input);
+    for (int sheet = 0; sheet < model.sheets().size(); ++sheet)
+    {
+        const layout_check::Problems problems = layout_check::check(model.pieces().at(sheet),
+                                                                    model.sheets().at(sheet).size);
+        QVERIFY(problems.overlapping.isEmpty());
+        QVERIFY(problems.offSheet.isEmpty());
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::snapping() const
+{
+    const QSize sheet(600, 700);
+    const auto bounds = [](qreal x, qreal y)
+    {
+        return layout_check::Bounds{QRectF(x, y, 100, 100), QRectF(x - 5, y - 5, 110, 110)};
+    };
+
+    // To the edges of the sheet, with the outline.
+    QCOMPARE(layout_check::snapOffset(bounds(3, 597), {}, sheet, 8), QPointF(-3, 3));
+    QCOMPARE(layout_check::snapOffset(bounds(20, 300), {}, sheet, 8), QPointF(0, 0));
+
+    // Beside a neighbor with the gap between them, and in line with it.
+    QCOMPARE(layout_check::snapOffset(bounds(313, 203), {bounds(200, 200)}, sheet, 8), QPointF(-3, -3));
+    // A piece far away does not attract.
+    QCOMPARE(layout_check::snapOffset(bounds(203, 450), {bounds(200, 200)}, sheet, 8), QPointF(0, 0));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::editorMarksProblems() const
+{
+    LayoutModel model = twoPieces();
+    LayoutEditor editor(&model);
+    QCOMPARE(editor.problemCount(), 0);
+    QVERIFY(!editor.scene(0)->pieceItem(1)->hasProblem());
+
+    editor.change({LayoutModel::translated(model.placement(2), QPointF(-200, 0))}, "move");
+    QCOMPARE(editor.problemCount(), 2);
+    QVERIFY(editor.scene(0)->pieceItem(1)->hasProblem());
+    QVERIFY(editor.scene(0)->pieceItem(2)->hasProblem());
+
+    editor.undoStack()->undo();
+    QCOMPARE(editor.problemCount(), 0);
+    QVERIFY(!editor.scene(0)->pieceItem(1)->hasProblem());
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::editorDragSnaps() const
+{
+    LayoutModel model = twoPieces();
+    LayoutEditor editor(&model);
+    EditorView view(editor);
+
+    // The first piece starts at 60, 70. Dropping it 3 pixels short of the left edge puts it on the edge.
+    const QPointF start(80, 90);
+    view.drag(view.at(start), view.at(start + QPointF(-57, 100)));
+    QVERIFY(qAbs(editor.scene(0)->pieceItem(1)->bounds().outline.left()) < 1e-6);
+
+    editor.undoStack()->undo();
+    editor.setSnapping(false);
+    view.drag(view.at(start), view.at(start + QPointF(-57, 100)));
+    QVERIFY(qAbs(editor.scene(0)->pieceItem(1)->bounds().outline.left() - 3) < 1.1);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::editorRespectsFlippingAndGrain() const
+{
+    VLayoutPiece piece = makePiece(1, 100, 200);
+    piece.SetForbidFlipping(true);
+    LayoutModel model = LayoutModel::fromArrangement({QSize(600, 700)}, {{piece}}, {piece});
+    LayoutEditor editor(&model);
+    LayoutEditorScene *scene = editor.scene(0);
+    scene->pieceItem(1)->setSelected(true);
+
+    QVERIFY(!scene->canFlipSelected());
+    scene->flipSelected();
+    QCOMPARE(editor.undoStack()->count(), 0);
+
+    QSignalSpy options(&editor, &LayoutEditor::optionsChanged);
+    editor.setKeepGrain(true);
+    QCOMPARE(options.count(), 1);
+    scene->rotateSelected(90);
+    scene->rotateSelected(33);
+    QCOMPARE(editor.undoStack()->count(), 0);
+    scene->rotateSelected(180);
+    QCOMPARE(editor.undoStack()->count(), 1);
 }

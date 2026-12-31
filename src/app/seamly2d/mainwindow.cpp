@@ -7445,7 +7445,12 @@ void MainWindow::exportLayoutAs()
 
         if (!dialog.isBatchExport())
         {
-            // Original single-export path (unchanged)
+            // Batch export arranges anew, so only this path exports the edited layout.
+            if (!confirmLayoutProblems())
+            {
+                ui->exportLayout_ToolButton->setChecked(false);
+                return;
+            }
             ExportData(QVector<VLayoutPiece>(), dialog);
         }
         else

@@ -30,6 +30,7 @@
 #include <QtMath>
 #include <cmath>
 
+#include "layout_check.h"
 #include "vlayoutpaper.h"
 
 namespace
@@ -141,39 +142,42 @@ LayoutModel LayoutModel::fromSaved(const QVector<LayoutSheet> &sheets, const QVe
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-void LayoutModel::addSheetsForUnplaced(const QSize &size, qreal gap)
+void LayoutModel::addSheetsForUnplaced(const QSize &size)
 {
     LayoutSheet sheet;
     sheet.size = size;
-    qreal x = gap;
-    qreal y = gap;
+    // The spacing outlines already hold the gap. The pixel keeps them from touching.
+    const qreal step = 1;
+    qreal x = 0;
+    qreal y = 0;
     qreal rowHeight = 0;
 
     for (const quint32 id : std::as_const(m_unplaced))
     {
-        const QRectF rect = m_pieces.value(id).pieceBoundingRect();
+        const VLayoutPiece piece = m_pieces.value(id);
+        const QRectF rect = layout_check::spacingOutline(piece).boundingRect();
 
-        if (x > gap && x + rect.width() > size.width())
+        if (x > 0 && x + rect.width() > size.width())
         {
-            x = gap;
-            y += rowHeight + gap;
+            x = 0;
+            y += rowHeight + step;
             rowHeight = 0;
         }
         if (!sheet.placements.isEmpty() && y + rect.height() > size.height())
         {
             m_sheets.append(sheet);
             sheet.placements.clear();
-            x = gap;
-            y = gap;
+            x = 0;
+            y = 0;
             rowHeight = 0;
         }
 
         LayoutPlacement placement;
         placement.pieceId = id;
-        placement.center  = QPointF(x + rect.width() / 2, y + rect.height() / 2);
+        placement.center  = QPointF(x, y) + piece.pieceBoundingRect().center() - rect.topLeft();
         sheet.placements.append(placement);
 
-        x += rect.width() + gap;
+        x += rect.width() + step;
         rowHeight = qMax(rowHeight, rect.height());
     }
 
@@ -293,9 +297,22 @@ VLayoutPiece LayoutModel::placedPiece(quint32 pieceId) const
 void LayoutModel::clear()
 {
     m_edited = false;
+    m_keepGrain = false;
     m_sheets.clear();
     m_unplaced.clear();
     m_pieces.clear();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+bool LayoutModel::keepsGrain() const
+{
+    return m_keepGrain;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void LayoutModel::setKeepGrain(bool keep)
+{
+    m_keepGrain = keep;
 }
 
 //---------------------------------------------------------------------------------------------------------------------
