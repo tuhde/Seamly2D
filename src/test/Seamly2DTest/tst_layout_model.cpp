@@ -1,0 +1,409 @@
+//---------------------------------------------------------------------------------------------------------------------
+//  @file   tst_layout_model.cpp
+//
+//  @brief  Tests of LayoutModel.
+//
+//  @copyright
+//  Copyright (C) 2026 Seamly, LLC
+//  https://github.com/fashionfreedom/seamly2d
+//
+//  Seamly2D is free software: you can redistribute it and/or modify
+//  it under the terms of the GNU General Public License as published by
+//  the Free Software Foundation, either version 3 of the License, or
+//  (at your option) any later version.
+//
+//  Seamly2D is distributed in the hope that it will be useful,
+//  but WITHOUT ANY WARRANTY; without even the implied warranty of
+//  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+//  GNU General Public License for more details.
+//
+//  You should have received a copy of the GNU General Public License
+//  along with Seamly2D. If not, see <http://www.gnu.org/licenses/>.
+//---------------------------------------------------------------------------------------------------------------------
+
+#include "tst_layout_model.h"
+
+#include <QGraphicsItem>
+#include <QGraphicsRectItem>
+#include <QGraphicsScene>
+#include <QtTest>
+
+#include "../vlayout/layout_model.h"
+#include "../vlayout/vlayoutgenerator.h"
+#include "../vmisc/def.h"
+#include "../vwidgets/layout_editor.h"
+#include "../vwidgets/vmaingraphicsview.h"
+
+namespace
+{
+//---------------------------------------------------------------------------------------------------------------------
+// An L shape, so that no rotation or mirroring maps it onto itself.
+VLayoutPiece makePiece(quint32 id, qreal width, qreal height)
+{
+    VLayoutPiece piece;
+    piece.setId(id);
+    piece.SetName(QString("piece %1").arg(id));
+    piece.setMainPathPoints({QPointF(10, 20), QPointF(10 + width, 20), QPointF(10 + width, 20 + height / 2),
+                             QPointF(10 + width / 2, 20 + height / 2), QPointF(10 + width / 2, 20 + height),
+                             QPointF(10, 20 + height)});
+    return piece;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+bool samePoints(const QVector<QPointF> &actual, const QVector<QPointF> &expected)
+{
+    if (actual.size() != expected.size())
+    {
+        return false;
+    }
+
+    for (int i = 0; i < actual.size(); ++i)
+    {
+        if (QLineF(actual.at(i), expected.at(i)).length() > 1e-6)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QRectF boundingRectOf(const QList<QGraphicsItem *> &items)
+{
+    QGraphicsScene scene; // Takes ownership of the items.
+    for (QGraphicsItem *item : items)
+    {
+        scene.addItem(item);
+    }
+    return scene.itemsBoundingRect();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+LayoutModel twoPieces()
+{
+    VLayoutPiece first = makePiece(1, 100, 200);
+    first.Translate(50, 50);
+    VLayoutPiece second = makePiece(2, 100, 200);
+    second.Translate(300, 50);
+    return LayoutModel::fromArrangement({QSize(600, 700)}, {{first, second}}, {first, second});
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+// A view that shows the only sheet of an editor at 1:1.
+struct EditorView
+{
+    explicit EditorView(LayoutEditor &editor)
+        : scene(editor.scene(0))
+    {
+        view.resize(800, 900);
+        view.setScene(scene);
+        view.show();
+        view.centerOn(300, 350);
+    }
+
+    QPoint at(const QPointF &scenePoint) const { return view.mapFromScene(scenePoint); }
+
+    void send(QEvent::Type type, const QPoint &pos, Qt::MouseButton button, Qt::MouseButtons buttons)
+    {
+        QMouseEvent event(type, pos, view.viewport()->mapToGlobal(pos), button, buttons, Qt::NoModifier);
+        QApplication::sendEvent(view.viewport(), &event);
+    }
+
+    void drag(const QPoint &from, const QPoint &to)
+    {
+        send(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        send(QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+    }
+
+    VMainGraphicsView  view{};
+    LayoutEditorScene *scene;
+};
+
+//---------------------------------------------------------------------------------------------------------------------
+bool samePoint(const QPointF &actual, const QPointF &expected)
+{
+    return QLineF(actual, expected).length() < 1e-6;
+}
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+TST_LayoutModel::TST_LayoutModel(QObject *parent)
+    : QObject(parent)
+{
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::placementRoundTrip_data() const
+{
+    QTest::addColumn<qreal>("angle");
+    QTest::addColumn<bool>("mirrored");
+
+    for (const qreal angle : {0.0, 33.0, 90.0, 180.0, 271.5})
+    {
+        QTest::addRow("%g", angle) << angle << false;
+        QTest::addRow("%g mirrored", angle) << angle << true;
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::placementRoundTrip() const
+{
+    QFETCH(qreal, angle);
+    QFETCH(bool, mirrored);
+
+    // Placed the way the autoplacer does it.
+    VLayoutPiece piece = makePiece(7, 100, 200);
+    piece.Translate(300, 400);
+    piece.Rotate(QPointF(50, 60), angle);
+    if (mirrored)
+    {
+        piece.Mirror(QLineF(0, 0, 500, 120));
+    }
+
+    const LayoutPlacement placement = LayoutModel::placementOf(piece);
+    QCOMPARE(placement.pieceId, 7u);
+    QCOMPARE(placement.mirrored, mirrored);
+
+    VLayoutPiece source = makePiece(7, 100, 200);
+    const VLayoutPiece result = LayoutModel::applyPlacement(source, placement);
+    QCOMPARE(result.isMirror(), mirrored);
+    QVERIFY(samePoints(result.getContourPoints(), piece.getContourPoints()));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::placementSurvivesShapeChange() const
+{
+    LayoutPlacement placement;
+    placement.center = QPointF(500, 600);
+    placement.angle = 90;
+
+    const VLayoutPiece bigger = LayoutModel::applyPlacement(makePiece(1, 140, 260), placement);
+
+    QVERIFY(QLineF(bigger.pieceBoundingRect().center(), placement.center).length() < 1e-6);
+    QCOMPARE(qRound(bigger.pieceBoundingRect().width()), 260);
+    QCOMPARE(qRound(bigger.pieceBoundingRect().height()), 140);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::unplacedPieces() const
+{
+    const VLayoutPiece first = makePiece(1, 100, 200);
+    const VLayoutPiece second = makePiece(2, 100, 200);
+
+    LayoutModel model = LayoutModel::fromArrangement({QSize(1000, 1000)}, {{second}}, {first, second});
+    QCOMPARE(model.unplacedPieces(), QVector<quint32>{1});
+    QCOMPARE(model.sheets().size(), 1);
+    QCOMPARE(model.sheets().first().placements.first().pieceId, 2u);
+
+    model.clear();
+    QVERIFY(model.sheets().isEmpty());
+    QVERIFY(model.unplacedPieces().isEmpty());
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::matchesAutoplacer_data() const
+{
+    QTest::addColumn<bool>("autoCrop");
+    QTest::addColumn<bool>("unitePages");
+
+    QTest::newRow("plain") << false << false;
+    QTest::newRow("auto crop") << true << false;
+    QTest::newRow("unite pages") << false << true;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::matchesAutoplacer() const
+{
+    QFETCH(bool, autoCrop);
+    QFETCH(bool, unitePages);
+
+    QVector<VLayoutPiece> input;
+    for (quint32 id = 1; id <= 6; ++id)
+    {
+        input.append(makePiece(id, 150 + 20 * id, 350 - 20 * id));
+    }
+
+    VLayoutGenerator generator;
+    generator.setPieces(input);
+    generator.setLayoutGap(5);
+    generator.SetPaperWidth(600);
+    generator.SetPaperHeight(700);
+    generator.SetShift(50);
+    generator.SetRotate(true);
+    generator.SetRotationIncrease(90);
+    generator.SetAutoCrop(autoCrop);
+    generator.SetUnitePages(unitePages);
+    generator.Generate();
+    QCOMPARE(generator.State(), LayoutErrors::NoError);
+
+    const QVector<QVector<VLayoutPiece>> expected = generator.getAllPieces();
+    const LayoutModel model = LayoutModel::fromArrangement(generator.getSheetSizes(), expected, input);
+    const QVector<QVector<VLayoutPiece>> actual = model.pieces();
+
+    QVERIFY(model.unplacedPieces().isEmpty());
+    QCOMPARE(actual.size(), expected.size());
+    for (int sheet = 0; sheet < actual.size(); ++sheet)
+    {
+        QCOMPARE(actual.at(sheet).size(), expected.at(sheet).size());
+        for (int i = 0; i < actual.at(sheet).size(); ++i)
+        {
+            const VLayoutPiece &result = actual.at(sheet).at(i);
+            const VLayoutPiece &original = expected.at(sheet).at(i);
+            QCOMPARE(result.getId(), original.getId());
+            QVERIFY(samePoints(result.getContourPoints(), original.getContourPoints()));
+            QVERIFY(samePoints(result.getLayoutAllowancePoints(), original.getLayoutAllowancePoints()));
+        }
+    }
+
+    const QList<QGraphicsItem *> papers = model.paperItems(autoCrop, false);
+    const QList<QGraphicsItem *> expectedPapers = generator.GetPapersItems();
+    QCOMPARE(papers.size(), expectedPapers.size());
+    for (int i = 0; i < papers.size(); ++i)
+    {
+        QCOMPARE(static_cast<QGraphicsRectItem *>(papers.at(i))->rect(),
+                 static_cast<QGraphicsRectItem *>(expectedPapers.at(i))->rect());
+    }
+    qDeleteAll(papers);
+    qDeleteAll(expectedPapers);
+
+    const QList<QList<QGraphicsItem *>> items = model.pieceItems(false);
+    const QList<QList<QGraphicsItem *>> expectedItems = generator.getAllPieceItems();
+    QCOMPARE(items.size(), expectedItems.size());
+    for (int i = 0; i < items.size(); ++i)
+    {
+        const QRectF rect = boundingRectOf(items.at(i));
+        const QRectF expectedRect = boundingRectOf(expectedItems.at(i));
+        QVERIFY(samePoints({rect.topLeft(), rect.bottomRight()},
+                           {expectedRect.topLeft(), expectedRect.bottomRight()}));
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::editOperations() const
+{
+    LayoutPlacement placement;
+    placement.pieceId = 1;
+    placement.center = QPointF(100, 150);
+    placement.angle = 30;
+
+    QVERIFY(samePoint(LayoutModel::translated(placement, QPointF(5, -5)).center, QPointF(105, 145)));
+
+    // Turning and flipping the placement must match turning and flipping the drawn piece.
+    const QPointF pivot(200, 300);
+    const VLayoutPiece source = makePiece(1, 100, 200);
+    const QVector<QPointF> before = LayoutModel::applyPlacement(source, placement).getContourPoints();
+
+    QTransform turn;
+    turn.translate(pivot.x(), pivot.y());
+    turn.rotate(90);
+    turn.translate(-pivot.x(), -pivot.y());
+    const VLayoutPiece turned = LayoutModel::applyPlacement(source, LayoutModel::rotated(placement, 90, pivot));
+    QVERIFY(samePoints(turned.getContourPoints(), turn.map(QPolygonF(before))));
+
+    QTransform flip;
+    flip.translate(pivot.x(), 0);
+    flip.scale(-1, 1);
+    flip.translate(-pivot.x(), 0);
+    const VLayoutPiece flipped = LayoutModel::applyPlacement(source, LayoutModel::flipped(placement, pivot.x()));
+    QVector<QPointF> expected = flip.map(QPolygonF(before));
+    std::reverse(expected.begin(), expected.end()); // A mirrored piece lists its points the other way round.
+    QVERIFY(samePoints(flipped.getContourPoints(), expected));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::autoCropReachesMovedPieces() const
+{
+    LayoutModel model = twoPieces();
+    model.setPlacement(LayoutModel::translated(model.placement(1), QPointF(0, 300)));
+
+    const QList<QGraphicsItem *> papers = model.paperItems(true, false);
+    const qreal bottom = model.placedPiece(1).pieceBoundingRect().bottom();
+    QVERIFY(static_cast<QGraphicsRectItem *>(papers.first())->rect().bottom() >= bottom);
+    qDeleteAll(papers);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::editorDragAndUndo() const
+{
+    LayoutModel model = twoPieces();
+    LayoutEditor editor(&model);
+    EditorView view(editor);
+    QSignalSpy changed(&editor, &LayoutEditor::changed);
+
+    const QPointF start = model.placement(1).center;
+    const QPointF other = model.placement(2).center;
+    const QPoint grab = view.at(QPointF(80, 100));
+
+    view.drag(grab, grab + QPoint(40, 30));
+    QVERIFY(samePoint(model.placement(1).center, start + QPointF(40, 30)));
+    QVERIFY(samePoint(model.placement(2).center, other));
+    QCOMPARE(changed.count(), 1);
+    QVERIFY(view.scene->pieceItem(1)->pos().isNull());
+
+    editor.undoStack()->undo();
+    QVERIFY(samePoint(model.placement(1).center, start));
+    editor.undoStack()->redo();
+    QVERIFY(samePoint(model.placement(1).center, start + QPointF(40, 30)));
+
+    // A click without a drag is not an edit.
+    view.drag(view.at(QPointF(330, 100)), view.at(QPointF(330, 100)));
+    QCOMPARE(editor.undoStack()->count(), 1);
+    QCOMPARE(view.scene->selectedPieces().size(), 1);
+
+    // All selected pieces move together.
+    view.scene->pieceItem(1)->setSelected(true);
+    view.scene->pieceItem(2)->setSelected(true);
+    view.drag(view.at(QPointF(330, 100)), view.at(QPointF(330, 120)));
+    QVERIFY(samePoint(model.placement(1).center, start + QPointF(40, 50)));
+    QVERIFY(samePoint(model.placement(2).center, other + QPointF(0, 20)));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::editorKeys() const
+{
+    LayoutModel model = twoPieces();
+    LayoutEditor editor(&model);
+    EditorView view(editor);
+    view.scene->pieceItem(1)->setSelected(true);
+
+    const QPointF start = model.placement(1).center;
+
+    QTest::keyClick(&view.view, Qt::Key_Right);
+    QVERIFY(samePoint(model.placement(1).center, start + QPointF(ToPixel(1, Unit::Mm), 0)));
+    QTest::keyClick(&view.view, Qt::Key_Down, Qt::ShiftModifier);
+    QVERIFY(samePoint(model.placement(1).center,
+                      start + QPointF(ToPixel(1, Unit::Mm), ToPixel(10, Unit::Mm))));
+
+    QTest::keyClick(&view.view, Qt::Key_R);
+    QCOMPARE(model.placement(1).angle, 90.0);
+    QTest::keyClick(&view.view, Qt::Key_R, Qt::ShiftModifier);
+    QCOMPARE(model.placement(1).angle, 0.0);
+    QTest::keyClick(&view.view, Qt::Key_M);
+    QVERIFY(model.placement(1).mirrored);
+
+    QTest::keyClick(&view.view, Qt::Key_Z, Qt::ControlModifier);
+    QVERIFY(!model.placement(1).mirrored);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_LayoutModel::editorRotationHandle() const
+{
+    LayoutModel model = twoPieces();
+    LayoutEditor editor(&model);
+    EditorView view(editor);
+
+    QVERIFY(!view.scene->rotationHandle()->isVisible());
+    view.scene->pieceItem(1)->setSelected(true);
+    QVERIFY(view.scene->rotationHandle()->isVisible());
+
+    const QPointF center = model.placement(1).center;
+    const QPoint handle = view.at(view.scene->rotationHandle()->pos()) + QPoint(0, -27);
+    const QPoint pivot = view.at(center);
+
+    // Drag the handle from above the piece to its right.
+    view.drag(handle, pivot + QPoint(pivot.y() - handle.y(), 0));
+    QVERIFY(qAbs(model.placement(1).angle - 90) < 1);
+    QVERIFY(samePoint(model.placement(1).center, center));
+    QCOMPARE(editor.undoStack()->count(), 1);
+}

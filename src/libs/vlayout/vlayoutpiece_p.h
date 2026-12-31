@@ -73,7 +73,8 @@ class VLayoutPieceData : public QSharedData
 {
 public:
     VLayoutPieceData()
-        : contour(),
+        : m_id(0),
+          contour(),
           seamAllowance(),
           layoutAllowance(),
           notches(),
@@ -93,6 +94,7 @@ public:
 
     VLayoutPieceData(const VLayoutPieceData &piece)
         : QSharedData(piece),
+          m_id(piece.m_id),
           contour(piece.contour),
           seamAllowance(piece.seamAllowance),
           layoutAllowance(piece.layoutAllowance),
@@ -113,6 +115,7 @@ public:
 
     ~VLayoutPieceData() {}
 
+    quint32                    m_id;               /// @brief ID of the pattern piece.
     QVector<QPointF>           contour;            /// @brief contour list of contour points.
     QVector<QPointF>           seamAllowance;      /// @brief seamAllowance list of seam allowance points.
     QVector<QPointF>           layoutAllowance;    /// @brief layoutAllowance list of layout allowance points.

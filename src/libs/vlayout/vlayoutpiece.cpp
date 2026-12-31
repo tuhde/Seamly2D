@@ -476,6 +476,18 @@ VLayoutPiece VLayoutPiece::Create(const VPiece &piece, const VContainer *pattern
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+quint32 VLayoutPiece::getId() const
+{
+    return d->m_id;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void VLayoutPiece::setId(quint32 id)
+{
+    d->m_id = id;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 // cppcheck-suppress unusedFunction
 QVector<QPointF> VLayoutPiece::getContourPoints() const
 {

@@ -9,6 +9,7 @@ SOURCES += \
     $$PWD/error_message_dialog.cpp \
     $$PWD/expandingtextedit.cpp \
     $$PWD/export_format_combobox.cpp \
+    $$PWD/layout_editor.cpp \
     $$PWD/resize_handle.cpp \
     $$PWD/fill_combobox.cpp \
     $$PWD/group_tablewidgetitem.cpp \
@@ -48,6 +49,7 @@ HEADERS += \
     $$PWD/error_message_dialog.h \
     $$PWD/expandingtextedit.h \
     $$PWD/export_format_combobox.h \
+    $$PWD/layout_editor.h \
     $$PWD/resize_handle.h \
     $$PWD/fill_combobox.h \
     $$PWD/group_tablewidgetitem.h \

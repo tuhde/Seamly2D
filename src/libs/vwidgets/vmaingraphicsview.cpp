@@ -852,6 +852,12 @@ void VMainGraphicsView::setAddToSelection(bool value)
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+bool VMainGraphicsView::isNavigating() const
+{
+    return isZoomPanActive || isZoomToAreaActive;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 void VMainGraphicsView::allowRubberBand(bool value)
 {
     isallowRubberBand = value;

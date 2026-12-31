@@ -57,11 +57,14 @@
 #include <QPrinter>
 #include <QToolButton>
 
+#include "../vlayout/layout_model.h"
 #include "../vlayout/vlayoutpiece.h"
 #include "xml/vpattern.h"
 #include "dialogs/export_layout_dialog.h"
 #include "../vlayout/vlayoutgenerator.h"
 #include "../vwidgets/vabstractmainwindow.h"
+
+class LayoutEditor;
 
 class QGraphicsScene;
 struct PosterData;
@@ -99,6 +102,8 @@ public slots:
 
 protected:
     QVector<VLayoutPiece> pieceList;
+    LayoutModel           layoutModel; /** @brief layoutModel placement of the pieces on the layout sheets */
+    LayoutEditor         *layoutEditor{nullptr}; /** @brief layoutEditor editor scenes of the sheets, GUI only */
 
     QGraphicsScene *currentScene;    /** @brief currentScene pointer to current scene. */
     QGraphicsScene *layout_scene; /** @brief pattern container with data (points, arcs, splines, spline paths, variables) */
@@ -132,6 +137,7 @@ protected:
     void         InitTempLayoutScene();
     virtual void CleanLayout()=0;
     virtual void PrepareSceneList()=0;
+    virtual void updateSceneIcons() {}
     QIcon        ScenePreview(int i) const;
     bool         LayoutSettings(VLayoutGenerator& lGenerator);
     int          ContinueIfLayoutStale();
@@ -148,6 +154,9 @@ private:
     bool         isTiled;
     bool         isAutoCrop;
     bool         isUnitePages;
+    bool         m_textAsPaths{false};
+
+    void         buildLayoutScenes();
 
     QString      layoutPrinterName;
 

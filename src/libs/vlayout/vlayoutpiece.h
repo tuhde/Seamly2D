@@ -99,6 +99,10 @@ public:
 
     static VLayoutPiece       Create(const VPiece &piece, const VContainer *pattern);
 
+    /// @brief ID of the pattern piece this was made from.
+    quint32                   getId() const;
+    void                      setId(quint32 id);
+
     QVector<QPointF>          getContourPoints() const;
     void                      setMainPathPoints(const QVector<QPointF> &points, bool hideMainPath = false);
 

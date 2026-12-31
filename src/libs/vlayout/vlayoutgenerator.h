@@ -56,6 +56,7 @@
 #include <QList>
 #include <QMetaObject>
 #include <QObject>
+#include <QSize>
 #include <QString>
 #include <QVector>
 #include <QtGlobal>
@@ -103,6 +104,7 @@ public:
     Q_REQUIRED_RESULT QList<QList<QGraphicsItem *>> getAllPieceItems() const;
 
     QVector<QVector<VLayoutPiece>> getAllPieces() const;
+    QVector<QSize> getSheetSizes() const;
 
     bool         GetRotate() const;
     void         SetRotate(bool value);

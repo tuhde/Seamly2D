@@ -57,6 +57,7 @@
 #include "options.h"
 #include "version.h"
 #include "core/application_2d.h"
+#include "../vwidgets/layout_editor.h"
 #include "core/vtooloptionspropertybrowser.h"
 #include "dialogs/dialogs.h"
 #include "dialogs/calculator_dialog.h"
@@ -2071,6 +2072,8 @@ void MainWindow::customEvent(QEvent *event)
 //---------------------------------------------------------------------------------------------------------------------
 void MainWindow::CleanLayout()
 {
+    delete layoutEditor;
+    layoutEditor = nullptr;
     qDeleteAll (scenes);
     scenes.clear();
     shadows.clear();
@@ -2094,6 +2097,15 @@ void MainWindow::PrepareSceneList()
     {
         ui->listWidget->setCurrentRow(0);
         SetLayoutModeActions();
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void MainWindow::updateSceneIcons()
+{
+    for (int i = 0; i < scenes.size() && i < ui->listWidget->count(); ++i)
+    {
+        ui->listWidget->item(i)->setIcon(ScenePreview(i));
     }
 }
 
@@ -4694,6 +4706,7 @@ void MainWindow::Clear()
 #endif
     CleanLayout();
     pieceList.clear(); // don't move to CleanLayout()
+    layoutModel.clear();
     doc->clearBackgroundImageMap();
     doc->clearHistory();
     qApp->getUndoStack()->clear();
@@ -7221,7 +7234,8 @@ void MainWindow::showLayoutPages(int index)
     }
     else
     {
-        ui->view->setScene(scenes.at(index));
+        QGraphicsScene *editorScene = layoutEditor ? layoutEditor->scene(index) : nullptr;
+        ui->view->setScene(editorScene ? editorScene : scenes.at(index));
     }
 
     ui->view->fitInView(ui->view->scene()->sceneRect(), Qt::KeepAspectRatio);

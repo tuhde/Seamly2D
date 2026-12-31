@@ -51,6 +51,7 @@
 //---------------------------------------------------------------------------------------------------------------------
 
 #include "mainwindowsnogui.h"
+#include "../vwidgets/layout_editor.h"
 #include "core/application_2d.h"
 #include "../vpatterndb/vcontainer.h"
 #include "../vobj/vobjpaintdevice.h"
@@ -204,16 +205,25 @@ bool MainWindowsNoGUI::LayoutSettings(VLayoutGenerator& lGenerator)
     {
         case LayoutErrors::NoError:
             CleanLayout();
-            papers = lGenerator.GetPapersItems();// Blank sheets
-            pieces = lGenerator.getAllPieceItems();// All pieces items
-            piecesOnLayout = lGenerator.getAllPieces();// All pieces items
-            shadows = CreateShadows(papers);
-            scenes = CreateScenes(papers, shadows, pieces);
+            layoutModel = LayoutModel::fromArrangement(lGenerator.getSheetSizes(), lGenerator.getAllPieces(),
+                                                       pieceList);
+            isAutoCrop = lGenerator.GetAutoCrop();
+            m_textAsPaths = lGenerator.isTextAsPaths();
+            buildLayoutScenes();
+            if (Application2D::isGUIMode())
+            {
+                layoutEditor = new LayoutEditor(&layoutModel, this);
+                connect(layoutEditor, &LayoutEditor::changed, this, [this]()
+                {
+                    qDeleteAll(scenes);
+                    buildLayoutScenes();
+                    updateSceneIcons();
+                });
+            }
             PrepareSceneList();
             ignoreMargins = not lGenerator.IsUsePrinterFields();
             margins = lGenerator.GetPrinterFields();
             paperSize = QSizeF(lGenerator.GetPaperWidth(), lGenerator.GetPaperHeight());
-            isAutoCrop = lGenerator.GetAutoCrop();
             isUnitePages = lGenerator.IsUnitePages();
             isLayoutStale = false;
             if (Application2D::isGUIMode())
@@ -235,6 +245,17 @@ bool MainWindowsNoGUI::LayoutSettings(VLayoutGenerator& lGenerator)
     }
     return true;
 }
+//---------------------------------------------------------------------------------------------------------------------
+void MainWindowsNoGUI::buildLayoutScenes()
+{
+    // The scenes, items and pieces that are exported and printed. They are made anew from the model after each edit.
+    papers = layoutModel.paperItems(isAutoCrop, m_textAsPaths);// Blank sheets
+    pieces = layoutModel.pieceItems(m_textAsPaths);// All pieces items
+    piecesOnLayout = layoutModel.pieces();
+    shadows = CreateShadows(papers);
+    scenes = CreateScenes(papers, shadows, pieces);
+}
+
 //---------------------------------------------------------------------------------------------------------------------
 void MainWindowsNoGUI::ErrorConsoleMode(const LayoutErrors &state)
 {
@@ -803,7 +824,9 @@ QVector<VLayoutPiece> MainWindowsNoGUI::preparePiecesForLayout(const QHash<quint
         {
             VAbstractTool *tool = qobject_cast<VAbstractTool*>(VAbstractPattern::getTool(i.key()));
             SCASSERT(tool != nullptr)
-            pieceList.append(VLayoutPiece::Create(i.value(), tool->getData()));
+            VLayoutPiece layoutPiece = VLayoutPiece::Create(i.value(), tool->getData());
+            layoutPiece.setId(i.key());
+            pieceList.append(layoutPiece);
             ++i;
         }
     }

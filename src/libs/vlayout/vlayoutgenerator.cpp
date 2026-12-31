@@ -312,6 +312,19 @@ QVector<QVector<VLayoutPiece> > VLayoutGenerator::getAllPieces() const
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+/// @brief getSheetSizes gets the size of each layout paper (page), in the order of getAllPieces().
+//---------------------------------------------------------------------------------------------------------------------
+QVector<QSize> VLayoutGenerator::getSheetSizes() const
+{
+    QVector<QSize> sizes;
+    for (int i=0; i < m_papers.count(); ++i)
+    {
+        sizes.append(QSize(m_papers.at(i).GetWidth(), m_papers.at(i).GetHeight()));
+    }
+    return sizes;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 /// @brief Abort abort layout generation.
 ///
 /// This method aborts the layout generation.
