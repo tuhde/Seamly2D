@@ -1,7 +1,7 @@
 /***************************************************************************
- **  @file   claude_shell_panel.h
+ **  @file   agent_shell_panel.h
  **
- **  @brief  Dockable terminal that runs the Claude Code CLI against this window's MCP server.
+ **  @brief  Dockable terminal that runs a command line agent against this window's MCP server.
  **  @copyright
  **  This source code is part of the Seamly2D project, a pattern making
  **  program to create and model patterns of clothing.
@@ -23,27 +23,27 @@
  **
  **************************************************************************/
 
-#ifndef CLAUDE_SHELL_PANEL_H
-#define CLAUDE_SHELL_PANEL_H
+#ifndef AGENT_SHELL_PANEL_H
+#define AGENT_SHELL_PANEL_H
 
 #include <QDockWidget>
 #include <QScopedPointer>
 
+class Agent;
 class McpIntegration;
 class QCheckBox;
 class QEvent;
 class QLabel;
 class QPushButton;
 class QTemporaryDir;
-class QTemporaryFile;
 class QTermWidget;
 class QTimer;
 class QVBoxLayout;
 
 /**
- * @brief The ClaudeShellPanel class is a dock panel with an embedded terminal running the Claude Code CLI.
+ * @brief The AgentShellPanel class is a dock panel with an embedded terminal running a command line agent.
  *
- * The CLI is started with a temporary MCP configuration that points at this window's MCP server, so everything the
+ * The agent (see Agent) is started with a temporary MCP configuration that points at this window's MCP server, so everything the
  * user asks in the shell is done through the in-process pattern tools (live on the canvas, one undo step per change).
  *
  * The session can be saved next to the pattern file (off until the user ticks the box) and is resumed from there, also
@@ -52,12 +52,16 @@ class QVBoxLayout;
  *
  * The panel only exists when the program was built with QTermWidget (SEAMLY_HAVE_QTERMWIDGET).
  */
-class ClaudeShellPanel : public QDockWidget
+class AgentShellPanel : public QDockWidget
 {
     Q_OBJECT
 public:
-    explicit ClaudeShellPanel(McpIntegration *mcp, QWidget *parent = nullptr);
-    ~ClaudeShellPanel() override;
+    explicit AgentShellPanel(McpIntegration *mcp, QWidget *parent = nullptr);
+    ~AgentShellPanel() override;
+
+    const Agent *agent() const;
+    /// Chooses the agent of the panel. A running session of another one is ended, after asking.
+    bool setAgent(const Agent *agent);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -72,8 +76,6 @@ private slots:
     void saveSession(bool force = false);
 
 private:
-    /// Path of the `claude` executable, or an empty string if it cannot be found.
-    static QString findClaude();
     /// Ends the running CLI, if any, and waits for it.
     void stopSession();
     /// Follows the pattern of the window: first save, "Save as", closing and opening.
@@ -90,15 +92,16 @@ private:
     void applyColorScheme();
 
     McpIntegration *m_mcp;
+    const Agent    *m_agent;
     QVBoxLayout    *m_layout;
     QTermWidget    *m_terminal;
     QLabel         *m_message;
     QPushButton    *m_restart;
     QCheckBox      *m_save;
+    QPushButton    *m_newSession;
     QTimer         *m_saveTimer;
-    QScopedPointer<QTemporaryFile> m_config; ///< MCP configuration with the token; owner-only, removed on exit.
     QScopedPointer<QTemporaryDir> m_schemeDir;  ///< generated *.colorscheme files
-    QScopedPointer<QTemporaryDir> m_hookDir;    ///< input of the last Claude Code hook
+    QScopedPointer<QTemporaryDir> m_sessionDir; ///< configuration (with the token) and hook input of a session
     QString         m_pattern;       ///< pattern file the session belongs to; empty while it was never saved
     QString         m_savedState;    ///< identifies what was saved last
     bool            m_detached;      ///< the window shows another pattern than the one of the session
@@ -106,4 +109,4 @@ private:
     bool            m_started;
 };
 
-#endif // CLAUDE_SHELL_PANEL_H
+#endif // AGENT_SHELL_PANEL_H

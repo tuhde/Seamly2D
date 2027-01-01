@@ -57,11 +57,23 @@ downwards). Invalid input (unknown id, bad formula, name already used) is refuse
 
 ## Claude extras (feature/ai-integration only)
 
-`McpPanel` ("MCP Config and Log"), the optional `ClaudeShellPanel` (needs QTermWidget) and `ClaudeExtras`, which adds
+`McpPanel` ("MCP Config and Log"), the optional `AgentShellPanel` (needs QTermWidget) and `ClaudeExtras`, which adds
 them to the main window, are Claude-specific and not part of the core. The user guide, the Claude Desktop bundle and
 the design notes are in <https://github.com/tuhde/Seamly2D-AI>.
 
+### Command line agents
+
+The View menu has one entry per supported agent (so far Claude Code), greyed out while the agent is not installed. It
+opens the agent in the shell panel or, with "Open agents in a terminal window" ticked or without QTermWidget, in a
+terminal of the desktop (`$TERMINAL`, then the desktop's own, then `x-terminal-emulator`). Seamly2D passes its MCP
+server to the agent; the user's configuration of the agent is not changed.
+
+To add an agent, implement `Agent` (`agent.h`) and add it to `agents::all()`.
+
 ### Saved shell sessions
+
+These are for Claude Code in the shell panel only.
+
 
 With "Save session with pattern" ticked, the shell keeps a copy of the Claude Code transcript next to the pattern
 (`shirt.claude.jsonl` for `shirt.sm2d`) and resumes it when the shell opens again, also on another computer. It is off

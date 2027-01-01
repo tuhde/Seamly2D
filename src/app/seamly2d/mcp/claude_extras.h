@@ -27,14 +27,23 @@
 #define CLAUDE_EXTRAS_H
 
 #include <QObject>
+#include <QList>
 #include <QString>
+#include <QTemporaryDir>
+#include <memory>
+#include <vector>
 
+class Agent;
+class AgentShellPanel;
 class McpIntegration;
+class QAction;
 class QLabel;
 class QMainWindow;
+class QMenu;
 
 /// @brief The ClaudeExtras class adds the Claude-specific user interface to a window that has an McpIntegration:
-/// the "MCP Config and Log" dock, the optional Claude shell dock and a status text. It uses only the public
+/// the "MCP Config and Log" dock, one View menu entry per command line agent (shell dock or
+/// terminal window) and a status text. It uses only the public
 /// interface of the main window and of McpIntegration.
 class ClaudeExtras : public QObject
 {
@@ -49,11 +58,19 @@ public:
 
 private:
     void addPanels();
+    void addAgentEntries(QMenu *view_menu, QAction *after);
+    void updateAgentEntries();
+    void openAgent(const Agent *agent);
+    void openInTerminal(const Agent *agent);
     void updateStatus();
 
     QMainWindow    *m_window;
     McpIntegration *m_mcp;
     QLabel         *m_status;
+    AgentShellPanel *m_shell = nullptr;   ///< only with QTermWidget
+    QAction         *m_in_terminal = nullptr;
+    QList<QAction *> m_agent_actions;
+    std::vector<std::unique_ptr<QTemporaryDir>> m_folders; ///< configuration of the agents in terminal windows
 };
 
 #endif // CLAUDE_EXTRAS_H

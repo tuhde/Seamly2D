@@ -31,19 +31,28 @@
 #include <QLabel>
 #include <QMainWindow>
 #include <QMenu>
+#include <QMessageBox>
 #include <QStatusBar>
 
 #include "../../libs/vmcp/mcpserver.h"
+#include "../../../libs/vmisc/vcommonsettings.h"
+#include "../core/application_2d.h"
+#include "agent.h"
+#include "agent_terminal.h"
+#include "agent_work.h"
 #include "mcp_integration.h"
 #include "mcp_panel.h"
 #ifdef SEAMLY_HAVE_QTERMWIDGET
-#include "claude_shell_panel.h"
+#include "agent_shell_panel.h"
 #endif
 
 namespace
 {
 /// A client counts as connected for this long after its last request.
 const int active_seconds = 90;
+
+const char *const agent_key = "mcp/agent";
+const char *const terminal_key = "mcp/agentInTerminal";
 
 //---------------------------------------------------------------------------------------------------------------------
 /// Inserts `action` into the View menu right after `after`, or at the end when `after` is not there.
@@ -102,47 +111,150 @@ void ClaudeExtras::addPanels()
         insertAfter(view_menu, toolbox->toggleViewAction(), panel->toggleViewAction());
     }
 
-#ifdef SEAMLY_HAVE_QTERMWIDGET
-    // Dockable terminal that runs the Claude Code CLI against this window's MCP server (starts when first shown).
-    ClaudeShellPanel *shell = new ClaudeShellPanel(m_mcp, m_window);
-    m_window->addDockWidget(Qt::RightDockWidgetArea, shell);
-    if (tool_properties != nullptr)
-    {
-        m_window->tabifyDockWidget(tool_properties, shell);
-    }
-    m_window->resizeDocks({shell}, {520}, Qt::Horizontal);
-    shell->hide();
-    // Not toggleViewAction(): a restored window layout can mark the shell as "shown" while its tab is behind another
-    // one. The entry always brings the tab to the front and hides the panel only if it is already in front.
-    QAction *shell_action = new QAction(tr("Claude shell"), this);
-    shell_action->setMenuRole(QAction::NoRole);
-    connect(shell_action, &QAction::triggered, shell, [shell]()
-    {
-        if (shell->isVisible())
-        {
-            shell->hide();
-        }
-        else
-        {
-            shell->show();
-            shell->raise();
-        }
-    });
-    if (view_menu != nullptr)
-    {
-        insertAfter(view_menu, panel->toggleViewAction(), shell_action);
-    }
-#endif
+    addAgentEntries(view_menu, panel->toggleViewAction());
 
     // Test hook: open the panels at once (tests and demos cannot click through the menus).
     if (qEnvironmentVariableIsSet("SEAMLY_MCP_SHOW_PANELS"))
     {
         panel->show();
 #ifdef SEAMLY_HAVE_QTERMWIDGET
-        shell->show();
-        shell->raise();
+        m_shell->show();
+        m_shell->raise();
 #endif
     }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void ClaudeExtras::addAgentEntries(QMenu *view_menu, QAction *after)
+{
+#ifdef SEAMLY_HAVE_QTERMWIDGET
+    // Dockable terminal that runs an agent against this window's MCP server (starts when first shown).
+    m_shell = new AgentShellPanel(m_mcp, m_window);
+    m_shell->setAgent(agents::byId(qApp->Settings()->value(agent_key).toString()));
+    m_window->addDockWidget(Qt::RightDockWidgetArea, m_shell);
+    QDockWidget *tool_properties = m_window->findChild<QDockWidget *>(QStringLiteral("toolProperties_DockWidget"));
+    if (tool_properties != nullptr)
+    {
+        m_window->tabifyDockWidget(tool_properties, m_shell);
+    }
+    m_window->resizeDocks({m_shell}, {520}, Qt::Horizontal);
+    m_shell->hide();
+    connect(m_shell, &QDockWidget::visibilityChanged, this, &ClaudeExtras::updateAgentEntries);
+
+    m_in_terminal = new QAction(tr("Open agents in a terminal window"), this);
+    m_in_terminal->setMenuRole(QAction::NoRole);
+    m_in_terminal->setCheckable(true);
+    m_in_terminal->setChecked(qApp->Settings()->value(terminal_key, false).toBool());
+    connect(m_in_terminal, &QAction::toggled, this,
+            [](bool checked) { qApp->Settings()->setValue(terminal_key, checked); });
+#endif
+
+    const QList<const Agent *> list = agents::all();
+    for (const Agent *agent : list)
+    {
+        QAction *action = new QAction(agent->name(), this);
+        action->setMenuRole(QAction::NoRole);
+        action->setCheckable(true);
+        action->setData(agent->id());
+        connect(action, &QAction::triggered, this, [this, agent]() { openAgent(agent); });
+        m_agent_actions.append(action);
+    }
+
+    if (view_menu != nullptr)
+    {
+        for (QAction *action : qAsConst(m_agent_actions))
+        {
+            insertAfter(view_menu, after, action);
+            after = action;
+        }
+        if (m_in_terminal != nullptr)
+        {
+            insertAfter(view_menu, after, m_in_terminal);
+        }
+        view_menu->setToolTipsVisible(true);
+        // Looked up again every time: an agent may have been installed since the program started.
+        connect(view_menu, &QMenu::aboutToShow, this, &ClaudeExtras::updateAgentEntries);
+    }
+    updateAgentEntries();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void ClaudeExtras::updateAgentEntries()
+{
+    for (QAction *action : qAsConst(m_agent_actions))
+    {
+        const Agent *agent = agents::byId(action->data().toString());
+        const bool installed = !agent->executable().isEmpty();
+        action->setEnabled(installed);
+        action->setToolTip(installed ? agent->name() : tr("%1 is not installed").arg(agent->name()));
+        bool open = false;
+#ifdef SEAMLY_HAVE_QTERMWIDGET
+        open = m_shell->agent() == agent && !m_shell->isHidden();
+#endif
+        action->setChecked(open);
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void ClaudeExtras::openAgent(const Agent *agent)
+{
+#ifdef SEAMLY_HAVE_QTERMWIDGET
+    if (!m_in_terminal->isChecked())
+    {
+        // A restored window layout can show the panel behind another tab: then bring it to the front.
+        if (m_shell->agent() == agent && m_shell->isVisible() && !m_shell->visibleRegion().isEmpty())
+        {
+            m_shell->hide();
+        }
+        else if (m_shell->setAgent(agent))
+        {
+            qApp->Settings()->setValue(agent_key, agent->id());
+            m_shell->show();
+            m_shell->raise();
+        }
+        updateAgentEntries();
+        return;
+    }
+#endif
+    openInTerminal(agent);
+    updateAgentEntries();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void ClaudeExtras::openInTerminal(const Agent *agent)
+{
+    QString error;
+    // Kept until the program ends: the agent reads its configuration after the terminal has opened.
+    std::unique_ptr<QTemporaryDir> folder(new QTemporaryDir());
+    if (!m_mcp->isRunning() && !m_mcp->start())
+    {
+        error = m_mcp->lastError();
+    }
+    else if (!folder->isValid())
+    {
+        error = folder->errorString();
+    }
+    else
+    {
+        AgentContext context;
+        context.mcp_config = m_mcp->clientConfig();
+        context.folder = folder->path();
+        context.hint = agentHint();
+        const AgentCommand command = agent->command(context);
+        error = command.error;
+        if (error.isEmpty())
+        {
+            agent_terminal::start(command, agentWorkFolder(), error);
+        }
+    }
+
+    if (!error.isEmpty())
+    {
+        QMessageBox::warning(m_window, agent->name(), error);
+        return;
+    }
+    qApp->Settings()->setValue(agent_key, agent->id());
+    m_folders.push_back(std::move(folder));
 }
 
 //---------------------------------------------------------------------------------------------------------------------

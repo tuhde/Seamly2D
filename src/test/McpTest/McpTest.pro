@@ -31,6 +31,9 @@ OBJECTS_DIR = obj
 SOURCES += \
     main.cpp \
     tst_claudesessionstore.cpp \
+    tst_agent.cpp \
+    ../../app/seamly2d/mcp/agent.cpp \
+    ../../app/seamly2d/mcp/agent_terminal.cpp \
     ../../app/seamly2d/mcp/claude_session_store.cpp \
     tst_mcprouter.cpp \
     tst_mcpserver.cpp \
@@ -39,6 +42,9 @@ SOURCES += \
 HEADERS += \
     mcptestclient.h \
     tst_claudesessionstore.h \
+    tst_agent.h \
+    ../../app/seamly2d/mcp/agent.h \
+    ../../app/seamly2d/mcp/agent_terminal.h \
     ../../app/seamly2d/mcp/claude_session_store.h \
     tst_mcprouter.h \
     tst_mcpserver.h \

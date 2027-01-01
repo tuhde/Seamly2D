@@ -1,7 +1,7 @@
 /***************************************************************************
- **  @file   claude_shell_panel.cpp
+ **  @file   agent_shell_panel.cpp
  **
- **  @brief  Dockable terminal that runs the Claude Code CLI against this window's MCP server.
+ **  @brief  Dockable terminal that runs a command line agent against this window's MCP server.
  **  @copyright
  **  This source code is part of the Seamly2D project, a pattern making
  **  program to create and model patterns of clothing.
@@ -23,7 +23,7 @@
  **
  **************************************************************************/
 
-#include "claude_shell_panel.h"
+#include "agent_shell_panel.h"
 
 #include <QEventLoop>
 #include <QTimer>
@@ -47,12 +47,13 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QStandardPaths>
-#include <QTemporaryFile>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <qtermwidget.h>
 
 #include "../core/application_2d.h"
+#include "agent.h"
+#include "agent_work.h"
 #include "claude_session_store.h"
 #include "mcp_integration.h"
 
@@ -63,18 +64,19 @@ const int save_interval_ms = 1000;
 } // namespace
 
 //---------------------------------------------------------------------------------------------------------------------
-ClaudeShellPanel::ClaudeShellPanel(McpIntegration *mcp, QWidget *parent)
-    : QDockWidget(tr("Claude shell"), parent)
+AgentShellPanel::AgentShellPanel(McpIntegration *mcp, QWidget *parent)
+    : QDockWidget(parent)
     , m_mcp(mcp)
+    , m_agent(agents::all().first())
     , m_layout(nullptr)
     , m_terminal(nullptr)
     , m_message(new QLabel(this))
     , m_restart(new QPushButton(tr("Restart session"), this))
     , m_save(new QCheckBox(tr("Save session with pattern"), this))
+    , m_newSession(nullptr)
     , m_saveTimer(new QTimer(this))
-    , m_config()
     , m_schemeDir()
-    , m_hookDir()
+    , m_sessionDir()
     , m_pattern()
     , m_savedState()
     , m_detached(false)
@@ -82,6 +84,7 @@ ClaudeShellPanel::ClaudeShellPanel(McpIntegration *mcp, QWidget *parent)
     , m_started(false)
 {
     setObjectName(QStringLiteral("claude_shell_DockWidget"));
+    setWindowTitle(tr("%1 shell").arg(m_agent->name()));
 
     QWidget *content = new QWidget(this);
     m_layout = new QVBoxLayout(content);
@@ -95,10 +98,10 @@ ClaudeShellPanel::ClaudeShellPanel(McpIntegration *mcp, QWidget *parent)
                           "be resumed, also on another computer. The file is plain text and contains everything Claude "
                           "read, including measurements and file paths: anyone who can read the pattern folder can read "
                           "it."));
-    QPushButton *new_session = new QPushButton(tr("New session"), this);
+    m_newSession = new QPushButton(tr("New session"), this);
     QHBoxLayout *session_row = new QHBoxLayout();
     session_row->addWidget(m_save, 1);
-    session_row->addWidget(new_session);
+    session_row->addWidget(m_newSession);
     m_layout->addLayout(session_row);
     m_layout->addWidget(m_message);
     m_layout->addWidget(m_restart);
@@ -106,7 +109,7 @@ ClaudeShellPanel::ClaudeShellPanel(McpIntegration *mcp, QWidget *parent)
     setWidget(content);
 
     connect(m_restart, &QPushButton::clicked, this, [this]() { startSession(); });
-    connect(new_session, &QPushButton::clicked, this, &ClaudeShellPanel::newSession);
+    connect(m_newSession, &QPushButton::clicked, this, &AgentShellPanel::newSession);
     connect(m_save, &QCheckBox::clicked, this, [this]() { saveSession(true); });
     m_saveTimer->setInterval(save_interval_ms);
     connect(m_saveTimer, &QTimer::timeout, this, [this]() { saveSession(); });
@@ -125,7 +128,7 @@ ClaudeShellPanel::ClaudeShellPanel(McpIntegration *mcp, QWidget *parent)
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-void ClaudeShellPanel::createTerminal()
+void AgentShellPanel::createTerminal()
 {
     m_terminal = new QTermWidget(0, this);   // 0: do not start a shell yet
     m_terminal->setScrollBarPosition(QTermWidget::ScrollBarRight);
@@ -141,18 +144,18 @@ void ClaudeShellPanel::createTerminal()
         child->installEventFilter(this);
     }
     m_layout->addWidget(m_terminal, 1);
-    connect(m_terminal, &QTermWidget::finished, this, &ClaudeShellPanel::sessionFinished);
+    connect(m_terminal, &QTermWidget::finished, this, &AgentShellPanel::sessionFinished);
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-void ClaudeShellPanel::sessionFinished()
+void AgentShellPanel::sessionFinished()
 {
     saveSession();
     m_restart->setVisible(true);
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-ClaudeShellPanel::~ClaudeShellPanel()
+AgentShellPanel::~AgentShellPanel()
 {
     if (m_terminal != nullptr)
     {
@@ -163,7 +166,7 @@ ClaudeShellPanel::~ClaudeShellPanel()
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-void ClaudeShellPanel::stopSession()
+void AgentShellPanel::stopSession()
 {
     // Stop the Claude CLI before the terminal is destroyed. Otherwise QTermWidget's process class finds it still
     // running, prints "the terminal process is still running, trying to stop it by SIGHUP" and kills it itself.
@@ -187,7 +190,7 @@ void ClaudeShellPanel::stopSession()
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-bool ClaudeShellPanel::eventFilter(QObject *watched, QEvent *event)
+bool AgentShellPanel::eventFilter(QObject *watched, QEvent *event)
 {
     if (watched == parentWidget())
     {
@@ -207,7 +210,7 @@ bool ClaudeShellPanel::eventFilter(QObject *watched, QEvent *event)
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-void ClaudeShellPanel::changeEvent(QEvent *event)
+void AgentShellPanel::changeEvent(QEvent *event)
 {
     QDockWidget::changeEvent(event);
     if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)
@@ -217,7 +220,7 @@ void ClaudeShellPanel::changeEvent(QEvent *event)
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-void ClaudeShellPanel::applyColorScheme()
+void AgentShellPanel::applyColorScheme()
 {
     if (m_terminal == nullptr)
     {
@@ -275,31 +278,50 @@ void ClaudeShellPanel::applyColorScheme()
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-QString ClaudeShellPanel::findClaude()
+const Agent *AgentShellPanel::agent() const
 {
-    QString path = QStandardPaths::findExecutable(QStringLiteral("claude"));
-    if (path.isEmpty())
-    {
-        // GUI programs often do not have ~/.local/bin in PATH, where the installer puts the CLI.
-        path = QStandardPaths::findExecutable(QStringLiteral("claude"),
-                                              {QDir::homePath() + QStringLiteral("/.local/bin")});
-    }
-    return path;
+    return m_agent;
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-QString ClaudeShellPanel::transcript() const
+bool AgentShellPanel::setAgent(const Agent *agent)
 {
-    if (m_hookDir.isNull())
+    if (agent == m_agent)
+    {
+        return true;
+    }
+    const int pid = m_started ? m_terminal->getShellPID() : 0;
+    if (pid > 0 && ::kill(pid, 0) == 0
+        && QMessageBox::question(this, tr("Change agent"), tr("End the %1 session?").arg(m_agent->name()))
+           != QMessageBox::Yes)
+    {
+        return false;
+    }
+    stopSession();
+    saveSession();
+    m_agent = agent;
+    m_sessionDir.reset();
+    setWindowTitle(tr("%1 shell").arg(agent->name()));
+    if (m_started)
+    {
+        startSession();
+    }
+    return true;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+QString AgentShellPanel::transcript() const
+{
+    if (m_sessionDir.isNull())
     {
         return QString();
     }
-    QFile file(m_hookDir->filePath(QStringLiteral("hook.json")));
+    QFile file(m_sessionDir->filePath(QStringLiteral("hook.json")));
     return file.open(QIODevice::ReadOnly) ? claude_session::transcriptPath(file.readAll()) : QString();
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-void ClaudeShellPanel::saveSession(bool force)
+void AgentShellPanel::saveSession(bool force)
 {
     if (m_detached || m_pattern.isEmpty() || !m_save->isChecked())
     {
@@ -327,7 +349,7 @@ void ClaudeShellPanel::saveSession(bool force)
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-void ClaudeShellPanel::updateSaveBox()
+void AgentShellPanel::updateSaveBox()
 {
     const QString file = claude_session::sessionFile(m_pattern);
     m_save->setChecked(!file.isEmpty() && QFileInfo::exists(file));
@@ -335,9 +357,9 @@ void ClaudeShellPanel::updateSaveBox()
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-void ClaudeShellPanel::patternChanged()
+void AgentShellPanel::patternChanged()
 {
-    if (!m_started)
+    if (!m_started || !m_agent->supportsSessions())
     {
         return;   // startSession() takes the pattern that is open then
     }
@@ -386,7 +408,7 @@ void ClaudeShellPanel::patternChanged()
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-void ClaudeShellPanel::newSession()
+void AgentShellPanel::newSession()
 {
     const QString file = claude_session::sessionFile(qApp->getFilePath());
     if (!file.isEmpty() && QFileInfo::exists(file)
@@ -401,19 +423,18 @@ void ClaudeShellPanel::newSession()
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-void ClaudeShellPanel::showMessage(const QString &text)
+void AgentShellPanel::showMessage(const QString &text)
 {
     m_message->setText(text);
     m_message->setVisible(!text.isEmpty());
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-void ClaudeShellPanel::startSession(bool resume)
+void AgentShellPanel::startSession(bool resume)
 {
-    const QString claude = findClaude();
-    if (claude.isEmpty())
+    if (m_agent->executable().isEmpty())
     {
-        showMessage(tr("The Claude Code CLI ('claude') was not found. Install it, then press \"Restart session\"."));
+        showMessage(tr("%1 was not found. Install it, then press \"Restart session\".").arg(m_agent->name()));
         m_restart->setVisible(true);
         return;
     }
@@ -421,26 +442,10 @@ void ClaudeShellPanel::startSession(bool resume)
     // The shell talks to this window through the MCP server; make sure it is running.
     if (!m_mcp->isRunning() && !m_mcp->start())
     {
-        showMessage(tr("The Claude connection could not be started: %1").arg(m_mcp->lastError()));
+        showMessage(tr("The MCP server could not be started: %1").arg(m_mcp->lastError()));
         m_restart->setVisible(true);
         return;
     }
-
-    // The configuration contains the token, so keep it out of the process arguments: owner-only temporary file.
-    m_config.reset(new QTemporaryFile(QDir::tempPath() + QStringLiteral("/seamly2d-mcp-XXXXXX.json")));
-    if (!m_config->open())
-    {
-        showMessage(tr("Could not create the temporary MCP configuration: %1").arg(m_config->errorString()));
-        m_restart->setVisible(true);
-        return;
-    }
-    m_config->setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    m_config->write(m_mcp->clientConfig().toUtf8());
-    m_config->flush();
-
-    const QString hint = tr("You are running inside the Claude shell panel of Seamly2D. The 'seamly2d' MCP server "
-                            "controls the pattern that is open in this window; use its tools to read and change "
-                            "the pattern instead of editing files.");
 
     showMessage(QString());
     m_restart->setVisible(false);
@@ -456,53 +461,61 @@ void ClaudeShellPanel::startSession(bool resume)
     }
     m_started = true;
 
-    // Run in a dedicated empty folder, not in the user's home or pattern folder: Claude Code asks once whether to
-    // trust the working folder, and that should never be a folder with unrelated files.
-    const QString workDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-                            + QStringLiteral("/claude-shell");
-    QDir().mkpath(workDir);
+    // Run in a dedicated empty folder, not in the user's home or pattern folder: agents ask whether to trust the
+    // working folder, and that should never be a folder with unrelated files.
+    const QString workDir = agentWorkFolder();
+
     m_pattern = qApp->getFilePath();
     m_detached = false;
     m_savedState.clear();
-    m_hookDir.reset(new QTemporaryDir());
+    m_sessionDir.reset(new QTemporaryDir());
+    const bool sessions = m_agent->supportsSessions();
+    m_save->setVisible(sessions);
+    m_newSession->setVisible(sessions);
     updateSaveBox();
-
-    QStringList arguments{QStringLiteral("--mcp-config"), m_config->fileName(),
-                          QStringLiteral("--append-system-prompt"), hint};
-    if (m_hookDir->isValid())
+    if (!m_sessionDir->isValid())
     {
-        const QString hookFile = m_hookDir->filePath(QStringLiteral("hook.json"));
-        arguments << QStringLiteral("--settings")
-                  << QString::fromUtf8(claude_session::hookSettings(hookFile));
+        showMessage(m_sessionDir->errorString());
+        m_restart->setVisible(true);
+        return;
     }
-    else
+
+    AgentContext context;
+    context.mcp_config = m_mcp->clientConfig();
+    context.folder = m_sessionDir->path();
+    context.hint = agentHint();
+    if (sessions)
     {
-        showMessage(tr("The session cannot be saved: %1").arg(m_hookDir->errorString()));
+        context.hook_settings = QString::fromUtf8(
+            claude_session::hookSettings(m_sessionDir->filePath(QStringLiteral("hook.json"))));
     }
 
     const QString saved = claude_session::sessionFile(m_pattern);
-    if (resume && m_save->isChecked())
+    if (sessions && resume && m_save->isChecked())
     {
         // One private folder per pattern: two windows must not write into the same copy.
         const QString folder = workDir + QStringLiteral("/resume/") + QString::fromLatin1(
             QCryptographicHash::hash(m_pattern.toUtf8(), QCryptographicHash::Sha1).toHex().left(16));
         QString error;
-        const QString copy = claude_session::prepareResume(saved, folder, error);
-        if (copy.isEmpty())
+        context.resume_file = claude_session::prepareResume(saved, folder, error);
+        if (context.resume_file.isEmpty())
         {
             // Do not overwrite what could not be read.
             m_save->setChecked(false);
             showMessage(tr("The saved session %1 cannot be resumed: %2").arg(saved, error));
         }
-        else
-        {
-            arguments << QStringLiteral("--resume") << copy;
-        }
     }
 
+    const AgentCommand command = m_agent->command(context);
+    if (!command.error.isEmpty())
+    {
+        showMessage(command.error);
+        m_restart->setVisible(true);
+        return;
+    }
     m_terminal->setWorkingDirectory(workDir);
-    m_terminal->setShellProgram(claude);
-    m_terminal->setArgs(arguments);
+    m_terminal->setShellProgram(command.program);
+    m_terminal->setArgs(command.arguments);
     m_terminal->startShellProgram();
     m_terminal->setFocus();
     m_saveTimer->start();
