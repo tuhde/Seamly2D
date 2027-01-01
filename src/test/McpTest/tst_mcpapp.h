@@ -67,6 +67,7 @@ private slots:
     void savePatternWritesTheFile();
     void viewToolsZoomSwitchAndTakePictures();
     void exportLayoutWritesFiles();
+    void layoutToolsEditTheLayout();
     void openPatternOnlyOpensIntoAnEmptyWindow();
     void measurementsAreCreatedAttachedAndChanged();
     void addPointsOfEveryType();

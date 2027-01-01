@@ -936,7 +936,7 @@ void TST_McpApp::viewToolsZoomSwitchAndTakePictures()
     fails(QStringLiteral("fit_view"), QJsonObject{{QStringLiteral("target"), QStringLiteral("block")}});
     ok(QStringLiteral("screenshot"));
     ok(QStringLiteral("show_mode"), QJsonObject{{QStringLiteral("mode"), QStringLiteral("draft")}});
-    fails(QStringLiteral("show_mode"), QJsonObject{{QStringLiteral("mode"), QStringLiteral("layout")}});
+    fails(QStringLiteral("show_mode"), QJsonObject{{QStringLiteral("mode"), QStringLiteral("moon")}});
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -996,6 +996,123 @@ void TST_McpApp::exportLayoutWritesFiles()
     fails(QStringLiteral("export_layout"), changed(QStringLiteral("name"), QStringLiteral("../escape")));
     fails(QStringLiteral("export_layout"), changed(QStringLiteral("directory"), QStringLiteral("relative")));
     fails(QStringLiteral("export_layout"), changed(QStringLiteral("directory"), QString()));
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void TST_McpApp::layoutToolsEditTheLayout()
+{
+    const auto args = [](std::initializer_list<QPair<QString, QJsonValue>> list) { return QJsonObject(list); };
+    ok(QStringLiteral("show_mode"), args({{"mode", "layout"}}));
+    // The export before left a layout, so a new one has to be asked for.
+    fails(QStringLiteral("create_layout"), args({{"paper", "A0"}}));
+    QJsonObject layout = ok(QStringLiteral("create_layout"), args({{"paper", "A0"}, {"replace", true}}));
+
+    const auto sheets = [&layout]() { return layout.value(QStringLiteral("sheets")).toArray(); };
+    const auto tray = [&layout]() { return layout.value(QStringLiteral("tray")).toArray().size(); };
+    QCOMPARE(sheets().size(), 1);
+    const QJsonArray placed = sheets().at(0).toObject().value(QStringLiteral("pieces")).toArray();
+    QVERIFY(!placed.isEmpty());
+    const int id = placed.at(0).toObject().value(QStringLiteral("id")).toInt();
+    const QJsonArray ids{id};
+    const auto piece = [&]()
+    {
+        for (const QJsonValue &sheet : sheets())
+        {
+            for (const QJsonValue &value : sheet.toObject().value(QStringLiteral("pieces")).toArray())
+            {
+                if (value.toObject().value(QStringLiteral("id")).toInt() == id)
+                {
+                    return value.toObject();
+                }
+            }
+        }
+        return QJsonObject();
+    };
+    const auto edit = [&](const QString &action, QJsonObject more = QJsonObject())
+    {
+        more.insert(QStringLiteral("action"), action);
+        more.insert(QStringLiteral("piece_ids"), ids);
+        layout = ok(QStringLiteral("edit_layout"), more);
+    };
+    const auto arrange = [&](const QString &action, QJsonObject more = QJsonObject())
+    {
+        more.insert(QStringLiteral("action"), action);
+        layout = ok(QStringLiteral("arrange_layout"), more);
+    };
+
+    // The drawing tools say what to do, and the sheet can be photographed.
+    QVERIFY(fails(QStringLiteral("add_line"), args({{"first_point_id", 1}, {"second_point_id", 2}}))
+                .contains(QStringLiteral("show_mode")));
+    QVERIFY(!tool(QStringLiteral("screenshot")).value(QStringLiteral("isError")).toBool());
+
+    edit(QStringLiteral("move"), args({{"x", 30}, {"y", 40}}));
+    QCOMPARE(piece().value(QStringLiteral("x")).toDouble(), 30.0);
+    edit(QStringLiteral("move"), args({{"dx", 5}, {"dy", -2}}));
+    QCOMPARE(piece().value(QStringLiteral("x")).toDouble(), 35.0);
+    QCOMPARE(piece().value(QStringLiteral("y")).toDouble(), 38.0);
+    edit(QStringLiteral("rotate"), args({{"angle", 90}}));
+    QCOMPARE(qRound(piece().value(QStringLiteral("angle")).toDouble()) % 90, 0);
+
+    edit(QStringLiteral("lock"));
+    QVERIFY(piece().value(QStringLiteral("locked")).toBool());
+    fails(QStringLiteral("edit_layout"), args({{"action", "to_tray"}, {"piece_ids", ids}}));
+    edit(QStringLiteral("unlock"));
+
+    edit(QStringLiteral("to_tray"));
+    QCOMPARE(tray(), 1);
+    const QString folder = m_work_dir.path() + QStringLiteral("/edited");
+    const QJsonObject edited = args({{"directory", folder}, {"name", "own"}, {"format", "svg"}, {"mode", "edited"}});
+    QVERIFY(fails(QStringLiteral("export_layout"), edited).contains(QStringLiteral("tray")));
+    edit(QStringLiteral("move"), args({{"x", 30}, {"y", 30}, {"sheet", 1}}));
+    QCOMPARE(tray(), 0);
+
+    edit(QStringLiteral("move"), args({{"sheet", 2}}));
+    QCOMPARE(sheets().size(), 2);
+    arrange(QStringLiteral("remove_sheet"), args({{"sheet", 2}}));
+    QCOMPARE(sheets().size(), 1);
+    QCOMPARE(tray(), 1);
+    arrange(QStringLiteral("undo"));
+    QCOMPARE(sheets().size(), 2);
+    arrange(QStringLiteral("redo"));
+    QCOMPARE(sheets().size(), 1);
+    arrange(QStringLiteral("add_sheet"));
+    QCOMPARE(sheets().size(), 2);
+    arrange(QStringLiteral("remove_sheet"), args({{"sheet", 2}}));
+
+    arrange(QStringLiteral("unlocked"));
+    QCOMPARE(tray(), 0);
+    arrange(QStringLiteral("all"));
+    QCOMPARE(tray(), 0);
+    QCOMPARE(layout.value(QStringLiteral("problem_pieces")).toInt(), 0);
+    arrange(QStringLiteral("keep_grain"), args({{"keep", true}}));
+    fails(QStringLiteral("edit_layout"), args({{"action", "rotate"}, {"piece_ids", ids}, {"angle", 90}}));
+    arrange(QStringLiteral("keep_grain"), args({{"keep", false}}));
+
+    fails(QStringLiteral("edit_layout"), args({{"action", "move"}, {"piece_ids", QJsonArray{999999}}, {"dx", 1}}));
+    fails(QStringLiteral("edit_layout"), args({{"action", "move"}, {"piece_ids", ids}}));
+    fails(QStringLiteral("arrange_layout"), args({{"action", "remove_sheet"}, {"sheet", 1}}));
+    fails(QStringLiteral("arrange_layout"), args({{"action", "align"}, {"piece_ids", ids}, {"edge", "left"}}));
+
+    // Unsaved edits are not overwritten by an automatic export.
+    fails(QStringLiteral("export_layout"), args({{"directory", folder}, {"format", "svg"}}));
+    const QString path = ok(QStringLiteral("save_layout")).value(QStringLiteral("path")).toString();
+    QVERIFY(QFileInfo::exists(path));
+    QVERIFY(!ok(QStringLiteral("get_layout")).value(QStringLiteral("unsaved_changes")).toBool());
+    const QJsonObject exported = ok(QStringLiteral("export_layout"), edited);
+    QCOMPARE(exported.value(QStringLiteral("pages")).toInt(), 1);
+    QVERIFY(!exported.value(QStringLiteral("files")).toArray().isEmpty());
+
+    // The saved layout comes back after an automatic export, and the drawing tools work again.
+    edit(QStringLiteral("move"), args({{"x", 33}, {"y", 44}}));
+    ok(QStringLiteral("save_layout"));
+    ok(QStringLiteral("export_layout"), args({{"directory", folder}, {"name", "auto"}, {"format", "svg"}}));
+    layout = ok(QStringLiteral("get_layout"));
+    QCOMPARE(piece().value(QStringLiteral("x")).toDouble(), 33.0);
+    ok(QStringLiteral("show_mode"), args({{"mode", "draft"}}));
+    ok(QStringLiteral("list_objects"));
+    layout = ok(QStringLiteral("get_layout"));
+    QCOMPARE(piece().value(QStringLiteral("x")).toDouble(), 33.0);
+    ok(QStringLiteral("show_mode"), args({{"mode", "draft"}}));
 }
 
 //---------------------------------------------------------------------------------------------------------------------

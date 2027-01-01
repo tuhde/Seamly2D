@@ -4417,7 +4417,7 @@ void MainWindow::showLayoutMode(bool checked)
             updateSceneIcons();
         }
         showLayoutPages(ui->listWidget->currentRow());
-        if (newPieces > 0)
+        if (newPieces > 0 && !m_quietLayout)
         {
             QMessageBox::information(this, tr("Layout mode"),
                                      tr("%n new piece(s) are in the tray.", "", newPieces));
@@ -4428,7 +4428,7 @@ void MainWindow::showLayoutMode(bool checked)
             showSavedLayout();
         }
 
-        if (scenes.isEmpty())
+        if (scenes.isEmpty() && !m_quietLayout)
         {
             ui->layoutSettings_ToolButton->click();
         }
@@ -5300,6 +5300,11 @@ void MainWindow::showSavedLayout()
     int newPieces = 0;
     const layout_file::Status status = loadLayout(qApp->getFilePath(), newPieces);
     const QString path = QDir::toNativeSeparators(layout_file::pathFor(qApp->getFilePath()));
+
+    if (m_quietLayout)
+    {
+        return;
+    }
 
     if (status == layout_file::Status::Damaged)
     {

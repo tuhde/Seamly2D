@@ -25,6 +25,7 @@
 
 
 #include "pattern_editor.h"
+#include "pattern_editor_layout.h"
 
 #include <algorithm>
 #include <functional>
@@ -146,7 +147,13 @@ PatternContext currentContext(bool need_draft_block)
     context.doc = qApp->getCurrentDocument();
     context.data = qApp->getCurrentData();
     context.scene = qobject_cast<VMainGraphicsScene *>(qApp->getCurrentScene());
-    if (context.doc == nullptr || context.data == nullptr || context.scene == nullptr)
+    const VPattern *pattern = qobject_cast<VPattern *>(context.doc);
+    if (need_draft_block && pattern != nullptr && pattern->getDraftStage() == Draw::Layout)
+    {
+        // The current scene is the layout's then: nothing may be drawn into it.
+        context.error = QStringLiteral("The window shows the layout. Switch with show_mode (draft or piece) first.");
+    }
+    else if (context.doc == nullptr || context.data == nullptr || context.scene == nullptr)
     {
         context.error = QStringLiteral("No pattern is open in Seamly2D.");
     }
@@ -5283,7 +5290,8 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
     registry.registerTool(deleteTool(
         QStringLiteral("export_layout"),
         QStringLiteral("Exports the pattern pieces to files. mode \"layout\" (default) arranges all pieces on pages "
-                       "of the chosen paper, as for printing or cutting; mode \"pieces\" exports every piece on its "
+                       "of the chosen paper, as for printing or cutting; mode \"edited\" exports the layout as "
+                       "shown by get_layout, with all changes made in it (paper options do not apply); mode \"pieces\" exports every piece on its "
                        "own. Needs at least one piece (add_piece). 'directory' (absolute) is where the files go; "
                        "they are named after 'name' (default: the pattern's file name) and numbered per page. "
                        "Seamly2D asks the user to confirm the folder first (and warns if files would be replaced). "
@@ -5309,7 +5317,8 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
                               {QStringLiteral("description"), QStringLiteral("File format, default pdf.")}}},
                  {QStringLiteral("mode"),
                   QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
-                              {QStringLiteral("enum"), QJsonArray{QStringLiteral("layout"), QStringLiteral("pieces")}},
+                              {QStringLiteral("enum"), QJsonArray{QStringLiteral("layout"), QStringLiteral("pieces"),
+                                                                  QStringLiteral("edited")}},
                               {QStringLiteral("description"),
                                QStringLiteral("layout = arranged on pages (default); pieces = one file per "
                                               "piece.")}}},
@@ -5343,11 +5352,43 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
                   QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
                               {QStringLiteral("description"), QStringLiteral("Allow rotating pieces to save "
                                                                              "space.")}}},
+                 {QStringLiteral("allow_problems"),
+                  QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
+                              {QStringLiteral("description"),
+                               QStringLiteral("Mode edited: export although pieces overlap, reach over an edge, are "
+                                              "in the tray, or sheets are empty.")}}},
                  {QStringLiteral("crop"),
                   QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")},
                               {QStringLiteral("description"), QStringLiteral("Crop each page to its content.")}}}}},
             {QStringLiteral("required"), QJsonArray{QStringLiteral("directory")}}},
         [](const QJsonObject &arguments) { return PatternEditor::exportLayout(arguments); }));
+
+    mcp_layout::registerTools(registry);
+
+    McpTool create_layout = deleteTool(
+        QStringLiteral("create_layout"),
+        QStringLiteral("Lets the autoplacer make a new layout of the pieces on pages of the chosen paper, to be "
+                       "changed with edit_layout and arrange_layout. If there is a layout already, 'replace' must be "
+                       "true, and the user is asked; edits of the old layout are lost."),
+        QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("object")},
+            {QStringLiteral("properties"),
+             QJsonObject{
+                 {QStringLiteral("paper"),
+                  stringProperty(QStringLiteral("Page size A0, A1, A2, A3, A4 (default), Letter, Legal or Tabloid."))},
+                 {QStringLiteral("paper_width"), QJsonObject{{QStringLiteral("type"), QStringLiteral("number")}}},
+                 {QStringLiteral("paper_height"), QJsonObject{{QStringLiteral("type"), QStringLiteral("number")}}},
+                 {QStringLiteral("paper_unit"),
+                  stringProperty(QStringLiteral("Unit of paper_width, paper_height and margin: mm (default), cm or "
+                                                "inch."))},
+                 {QStringLiteral("margin"), QJsonObject{{QStringLiteral("type"), QStringLiteral("number")}}},
+                 {QStringLiteral("gap"),
+                  QJsonObject{{QStringLiteral("type"), QStringLiteral("number")},
+                              {QStringLiteral("description"), QStringLiteral("Space between pieces, in mm.")}}},
+                 {QStringLiteral("rotate"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}},
+                 {QStringLiteral("replace"), QJsonObject{{QStringLiteral("type"), QStringLiteral("boolean")}}}}}},
+        [](const QJsonObject &arguments) { return PatternEditor::createLayout(arguments); });
+    registry.registerTool(create_layout);
 
     registry.registerTool(readOnlyTool(
         QStringLiteral("fit_view"),
@@ -5370,13 +5411,18 @@ void PatternEditor::registerTools(McpToolRegistry &registry)
     registry.registerTool(readOnlyTool(
         QStringLiteral("show_mode"),
         QStringLiteral("Switches what the Seamly2D window shows: \"draft\" (the construction drawing) or \"piece\" "
-                       "(the pattern pieces; needs at least one piece). Does not change the pattern."),
+                       "(the pattern pieces; needs at least one piece) or \"layout\" (the sheets, with "
+                       "'sheet' to choose one). The drawing tools need draft or piece. Does not change the "
+                       "pattern."),
         QJsonObject{{QStringLiteral("type"), QStringLiteral("object")},
                     {QStringLiteral("properties"),
                      QJsonObject{{QStringLiteral("mode"),
                                   QJsonObject{{QStringLiteral("type"), QStringLiteral("string")},
                                               {QStringLiteral("enum"), QJsonArray{QStringLiteral("draft"),
-                                                                                  QStringLiteral("piece")}}}}}},
+                                                                                  QStringLiteral("piece"),
+                                                                                  QStringLiteral("layout")}}}},
+                                 {QStringLiteral("sheet"),
+                                  idProperty(QStringLiteral("mode \"layout\": sheet number, from 1."))}}},
                     {QStringLiteral("required"), QJsonArray{QStringLiteral("mode")}}},
         [](const QJsonObject &arguments) { return PatternEditor::showMode(arguments); }));
 

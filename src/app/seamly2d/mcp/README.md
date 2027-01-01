@@ -44,6 +44,20 @@ Safety:
 Lengths are in the pattern unit; angles are in degrees (0 = right, 90 = up, 180 = left, 270 = down; y grows
 downwards). Invalid input (unknown id, bad formula, name already used) is refused before anything changes.
 
+## Layout tools
+
+| Tool | What it does |
+|---|---|
+| `create_layout` | autoplacer layout on the chosen paper; replacing one needs `replace` and the user's consent |
+| `get_layout` | sheets, piece positions, locks, overlaps, used length, tray |
+| `edit_layout` | move, rotate, mirror, lock, unlock, move to a sheet or the tray |
+| `arrange_layout` | arrange all or unlocked, align, distribute, add/remove sheets, keep grain, layout undo/redo |
+| `save_layout` | writes the `.sm2dlayout` file, after the user allowed it |
+| `export_layout` | `mode: "edited"` exports the layout as changed; the other modes arrange anew |
+
+The layout tools switch the window to Layout mode; `show_mode` switches back before drawing. Positions are the center
+of a piece's bounding box from the top left of its sheet; angles are clockwise.
+
 ## For developers
 
 - `src/libs/vmcp`: protocol library (JSON-RPC 2.0 over HTTP, tool registry). Depends on Qt core and network only.

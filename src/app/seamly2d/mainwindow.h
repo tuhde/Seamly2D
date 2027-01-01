@@ -178,6 +178,7 @@ protected:
     void         showSavedLayout();
     void         updateLayoutPanel();
     LayoutPanel *m_layoutPanel{nullptr};
+    bool         m_quietLayout{false}; ///< set by the MCP tools: Layout mode must not wait for the user
     bool         writeLayout(const QString &patternPath, const QString &previousPatternPath);
     bool         m_patternUnsaved{false};
     /// Drops an automatic layout made for an export, if the pattern has a saved one.

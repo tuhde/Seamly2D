@@ -8,7 +8,8 @@ HEADERS += \
     $$PWD/mcp_integration.h \
     $$PWD/mcp_panel.h \
     $$PWD/pattern_editor.h \
-    $$PWD/pattern_editor_files.h
+    $$PWD/pattern_editor_files.h \
+    $$PWD/pattern_editor_layout.h
 
 SOURCES += \
     $$PWD/claude_extras.cpp \
@@ -16,6 +17,7 @@ SOURCES += \
     $$PWD/mcp_integration.cpp \
     $$PWD/mcp_panel.cpp \
     $$PWD/pattern_editor.cpp \
+    $$PWD/pattern_editor_layout.cpp \
     $$PWD/pattern_editor_measurements.cpp \
     $$PWD/pattern_editor_window.cpp
 

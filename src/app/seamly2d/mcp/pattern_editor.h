@@ -31,6 +31,8 @@
 
 #include "../../../libs/vmcp/mcptoolregistry.h"
 
+class MainWindow;
+
 /// The MCP tools that read and draw in the pattern that is open in the application.
 ///
 /// All functions must run in the GUI thread. Drawing goes through the same tool classes and undo commands as the
@@ -105,6 +107,21 @@ public:
     /// Tool `export_layout`: writes the pieces to files, on pages or one file per piece, after the user allowed it.
     static McpToolResult exportLayout(const QJsonObject &arguments);
 
+    /// Tool `create_layout`: lets the autoplacer make a layout on pages of the chosen paper.
+    static McpToolResult createLayout(const QJsonObject &arguments);
+
+    /// Tool `get_layout`: sheets, positions, tray, problems and usage of the layout.
+    static McpToolResult getLayout(const QJsonObject &arguments);
+
+    /// Tool `edit_layout`: moves, rotates, mirrors, locks pieces or puts them into the tray.
+    static McpToolResult editLayout(const QJsonObject &arguments);
+
+    /// Tool `arrange_layout`: arranges, aligns and distributes pieces, manages sheets, undo and redo.
+    static McpToolResult arrangeLayout(const QJsonObject &arguments);
+
+    /// Tool `save_layout`: writes the layout next to the pattern, after the user allowed it.
+    static McpToolResult saveLayout(const QJsonObject &arguments);
+
     /// Tool `fit_view`: zooms the canvas to the drawing, the active draft block or one piece.
     static McpToolResult fitView(const QJsonObject &arguments);
 
@@ -152,6 +169,11 @@ public:
 
     /// Tools `undo` and `redo`: steps on the application's undo stack.
     static McpToolResult undoRedo(const QJsonObject &arguments, bool undo);
+
+private:
+    static MainWindow  *enterLayoutMode(QString &error);
+    static MainWindow  *openLayout(QString &error);
+    static QJsonObject  layoutJson(MainWindow *window);
 };
 
 #endif // PATTERN_EDITOR_H

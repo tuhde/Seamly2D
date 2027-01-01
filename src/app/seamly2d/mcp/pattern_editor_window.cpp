@@ -39,6 +39,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QListWidget>
 #include <QImage>
 #include <QMessageBox>
 #include <QPainter>
@@ -65,6 +66,7 @@
 #include "../../../libs/vtools/tools/pattern_piece_tool.h"
 #include "../../../libs/vtools/undocommands/delete_draftblock.h"
 #include "../../../libs/vtools/undocommands/rename_draftblock.h"
+#include "../../../libs/vwidgets/layout_editor.h"
 #include "../../../libs/vwidgets/mouse_coordinates.h"
 #include "../../../libs/vwidgets/vmaingraphicsscene.h"
 #include "../../../libs/vwidgets/vmaingraphicsview.h"
@@ -488,10 +490,11 @@ ExportRequest readExportRequest(const QJsonObject &arguments, QString &error)
         error = QStringLiteral("Unknown format \"%1\". Use one of: %2.")
                     .arg(request.format_name, QStringList(formats.keys()).join(QStringLiteral(", ")));
     }
-    else if (request.mode != QLatin1String("layout") && request.mode != QLatin1String("pieces"))
+    else if (request.mode != QLatin1String("layout") && request.mode != QLatin1String("pieces")
+             && request.mode != QLatin1String("edited"))
     {
         error = QStringLiteral("'mode' must be \"layout\" (pieces arranged on pages) or \"pieces\" (each piece on "
-                               "its own).");
+                               "its own) or \"edited\" (the layout as edited).");
     }
     else if (textArg(arguments, "directory").isEmpty() || !directory.isAbsolute())
     {
@@ -687,7 +690,30 @@ McpToolResult PatternEditor::exportLayout(const QJsonObject &arguments)
     }
     if (error.isEmpty() && request.mode == QLatin1String("layout") && window->hasUnsavedLayout())
     {
-        error = QStringLiteral("The layout has unsaved changes, which the export would replace. Save it first.");
+        error = QStringLiteral("The layout has unsaved changes, which this export would replace. Use mode "
+                               "\"edited\" to export it, or save it first.");
+    }
+    if (error.isEmpty() && request.mode == QLatin1String("edited"))
+    {
+        openLayout(error);
+        if (error.isEmpty() && !arguments.value(QStringLiteral("allow_problems")).toBool(false))
+        {
+            const QJsonObject layout = layoutJson(window);
+            int empty = 0;
+            const QJsonArray sheets = layout.value(QStringLiteral("sheets")).toArray();
+            for (const QJsonValue &sheet : sheets)
+            {
+                empty += sheet.toObject().value(QStringLiteral("pieces")).toArray().isEmpty() ? 1 : 0;
+            }
+            const int bad = layout.value(QStringLiteral("problem_pieces")).toInt();
+            const int tray = layout.value(QStringLiteral("tray")).toArray().size();
+            if (bad > 0 || tray > 0 || empty > 0)
+            {
+                error = QStringLiteral("The layout has problems: %1 piece(s) overlapping or over an edge, %2 in "
+                                       "the tray, %3 empty sheet(s). Fix them, or set allow_problems.")
+                            .arg(bad).arg(tray).arg(empty);
+            }
+        }
     }
     // Validated before the user is asked.
     if (error.isEmpty() && request.mode == QLatin1String("layout"))
@@ -736,7 +762,10 @@ McpToolResult PatternEditor::exportLayout(const QJsonObject &arguments)
     int pages = 0;
     if (error.isEmpty())
     {
-        window->pieceList = pieces;
+        if (request.mode != QLatin1String("edited"))
+        {
+            window->pieceList = pieces;
+        }
         try
         {
             if (request.mode == QLatin1String("layout"))
@@ -751,16 +780,21 @@ McpToolResult PatternEditor::exportLayout(const QJsonObject &arguments)
                     error = QStringLiteral("The layout could not be created (see the message in Seamly2D).");
                 }
             }
+            if (request.mode == QLatin1String("edited"))
+            {
+                pages = window->scenes.size();
+            }
             if (error.isEmpty())
             {
-                ExportLayoutDialog dialog(request.mode == QLatin1String("layout") ? pages : 1,
-                                          request.mode == QLatin1String("layout") ? Draw::Layout : Draw::Modeling,
+                const bool sheets = request.mode != QLatin1String("pieces");
+                ExportLayoutDialog dialog(sheets ? pages : 1, sheets ? Draw::Layout : Draw::Modeling,
                                           request.name, window);
                 dialog.setDestinationPath(request.directory);
                 dialog.selectFormat(request.format);
                 dialog.setBinaryDXFFormat(true);
                 dialog.setTextAsPaths(false);
-                window->ExportData(window->pieceList, dialog);
+                window->ExportData(request.mode == QLatin1String("edited") ? QVector<VLayoutPiece>()
+                                                                           : window->pieceList, dialog);
             }
         }
         catch (const VException &exception)
@@ -769,7 +803,9 @@ McpToolResult PatternEditor::exportLayout(const QJsonObject &arguments)
         }
         if (request.mode == QLatin1String("layout"))
         {
+            window->m_quietLayout = true;
             window->restoreSavedLayout();
+            window->m_quietLayout = false;
         }
     }
     const QJsonArray files = error.isEmpty() ? writtenFiles(request, started) : QJsonArray();
@@ -794,6 +830,59 @@ McpToolResult PatternEditor::exportLayout(const QJsonObject &arguments)
                         {QStringLiteral("files"), files}});
     }
     return result;
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+McpToolResult PatternEditor::createLayout(const QJsonObject &arguments)
+{
+    QString error;
+    MainWindow *window = enterLayoutMode(error);
+    if (!error.isEmpty())
+    {
+        return McpToolResult::error(error);
+    }
+
+    VLayoutGeneratorPtr generator(new VLayoutGenerator());
+    LayoutSettingsDialog settings(generator.get(), nullptr, true);   // never shown, as in exportLayout
+    const QString paper_unit = textArg(arguments, "paper_unit").toLower();
+    const QString unit_name = paper_unit.isEmpty() ? QStringLiteral("mm") : paper_unit;
+    const bool exists = window->layoutEditor != nullptr && !window->layoutModel.sheets().isEmpty();
+
+    if (unit_name != QLatin1String("mm") && unit_name != QLatin1String("cm") && unit_name != QLatin1String("inch"))
+    {
+        error = QStringLiteral("'paper_unit' must be \"mm\", \"cm\" or \"inch\".");
+    }
+    else if (exists && !arguments.value(QStringLiteral("replace")).toBool(false))
+    {
+        error = QStringLiteral("There is a layout already (see get_layout). Set 'replace' to make a new one.");
+    }
+    if (error.isEmpty())
+    {
+        selectPaper(arguments, settings, unit_name, error);
+    }
+    if (error.isEmpty())
+    {
+        selectSpacing(arguments, settings, unit_name, error);
+    }
+    if (error.isEmpty())
+    {
+        checkPiecesFit(settings, window->pieceList, error);
+    }
+    if (error.isEmpty() && exists
+        && !mcp_files::confirmFileAccess(window, QObject::tr("An MCP client wants to replace the layout"),
+                                         QObject::tr("An MCP client wants to arrange all pieces anew. The current "
+                                                     "layout and its unsaved changes are replaced."),
+                                         QStringLiteral("layout:") + qApp->getFilePath()))
+    {
+        error = QStringLiteral("The user did not allow replacing the layout.");
+    }
+    if (error.isEmpty() && !window->LayoutSettings(*generator))
+    {
+        error = QStringLiteral("The layout could not be created (see the message in Seamly2D).");
+    }
+
+    return error.isEmpty() ? McpToolResult::ok(QStringLiteral("Made a new layout:"), layoutJson(window))
+                           : McpToolResult::error(error);
 }
 
 //---------------------------------------------------------------------------------------------------------------------
@@ -856,9 +945,26 @@ McpToolResult PatternEditor::showMode(const QJsonObject &arguments)
             window->showPieceMode(true);
         }
     }
+    else if (window != nullptr && mode == QLatin1String("layout"))
+    {
+        enterLayoutMode(error);
+        if (error.isEmpty() && arguments.contains(QStringLiteral("sheet")))
+        {
+            const int sheet = arguments.value(QStringLiteral("sheet")).toInt();
+            if (sheet < 1 || sheet > window->ui->listWidget->count())
+            {
+                error = QStringLiteral("There is no sheet %1.").arg(sheet);
+            }
+            else
+            {
+                window->ui->listWidget->setCurrentRow(sheet - 1);
+                window->showLayoutPages(sheet - 1);
+            }
+        }
+    }
     else if (window != nullptr)
     {
-        error = QStringLiteral("Unknown mode \"%1\". Use \"draft\" or \"piece\".").arg(mode);
+        error = QStringLiteral("Unknown mode \"%1\". Use \"draft\", \"piece\" or \"layout\".").arg(mode);
     }
 
     result = error.isEmpty() ? McpToolResult::ok(QStringLiteral("The window now shows the %1 view.").arg(mode))
@@ -870,8 +976,11 @@ McpToolResult PatternEditor::showMode(const QJsonObject &arguments)
 McpToolResult PatternEditor::screenshot(const QJsonObject &arguments)
 {
     McpToolResult result;
-    QGraphicsScene *scene = qApp->getCurrentScene();
     QGraphicsView *view = qApp->getSceneView();
+    // In Layout mode the view shows the sheet, which is not the application's current scene.
+    const bool layout = view != nullptr && qApp->getCurrentDocument() != nullptr
+                        && qobject_cast<VPattern *>(qApp->getCurrentDocument())->getDraftStage() == Draw::Layout;
+    QGraphicsScene *scene = layout ? view->scene() : qApp->getCurrentScene();
     const QString area = stringArg(arguments, "area").isEmpty() ? QStringLiteral("drawing")
                                                                 : stringArg(arguments, "area");
     const int max_size = qBound(min_image_size, arguments.value(QStringLiteral("max_size")).toInt(default_image_size),

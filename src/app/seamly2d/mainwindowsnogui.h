@@ -66,6 +66,7 @@
 #include "../vwidgets/vabstractmainwindow.h"
 
 class LayoutEditor;
+class PatternEditor;
 
 class QGraphicsScene;
 struct PosterData;
@@ -74,6 +75,7 @@ class QGraphicsRectItem;
 class MainWindowsNoGUI : public VAbstractMainWindow
 {
     Q_OBJECT
+    friend class PatternEditor;   ///< The MCP tools edit the layout like the layout editor does.
 public:
     explicit MainWindowsNoGUI(QWidget *parent = nullptr);
     virtual ~MainWindowsNoGUI() override;
