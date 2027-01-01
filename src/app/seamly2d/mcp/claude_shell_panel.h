@@ -30,12 +30,14 @@
 #include <QScopedPointer>
 
 class McpIntegration;
+class QCheckBox;
 class QEvent;
 class QLabel;
 class QPushButton;
 class QTemporaryDir;
 class QTemporaryFile;
 class QTermWidget;
+class QTimer;
 class QVBoxLayout;
 
 /**
@@ -43,6 +45,11 @@ class QVBoxLayout;
  *
  * The CLI is started with a temporary MCP configuration that points at this window's MCP server, so everything the
  * user asks in the shell is done through the in-process pattern tools (live on the canvas, one undo step per change).
+ *
+ * The session can be saved next to the pattern file (off until the user ticks the box) and is resumed from there, also
+ * on another computer. A session belongs to one pattern: it follows "Save as", but when another pattern is opened in
+ * the window it keeps running without being saved.
+ *
  * The panel only exists when the program was built with QTermWidget (SEAMLY_HAVE_QTERMWIDGET).
  */
 class ClaudeShellPanel : public QDockWidget
@@ -57,12 +64,24 @@ protected:
     void changeEvent(QEvent *event) override;
 
 private slots:
-    void startSession();
+    /// Starts the CLI; with `resume` it continues the session that is saved with the pattern, if there is one.
+    void startSession(bool resume = true);
     void sessionFinished();
+    void newSession();
+    /// Copies the transcript next to the pattern when it changed (or always, when `force` is set).
+    void saveSession(bool force = false);
 
 private:
     /// Path of the `claude` executable, or an empty string if it cannot be found.
     static QString findClaude();
+    /// Ends the running CLI, if any, and waits for it.
+    void stopSession();
+    /// Follows the pattern of the window: first save, "Save as", closing and opening.
+    void patternChanged();
+    /// Sets the check box from what is on disk for the pattern of the session.
+    void updateSaveBox();
+    /// Transcript of the running session as the last hook reported it, or an empty string.
+    QString transcript() const;
     void showMessage(const QString &text);
     /// Creates a fresh terminal widget (colors, key handling) and puts it into the layout. Every session gets its
     /// own: a finished QTermWidget cannot be reliably started again.
@@ -75,8 +94,14 @@ private:
     QTermWidget    *m_terminal;
     QLabel         *m_message;
     QPushButton    *m_restart;
+    QCheckBox      *m_save;
+    QTimer         *m_saveTimer;
     QScopedPointer<QTemporaryFile> m_config; ///< MCP configuration with the token; owner-only, removed on exit.
     QScopedPointer<QTemporaryDir> m_schemeDir;  ///< generated *.colorscheme files
+    QScopedPointer<QTemporaryDir> m_hookDir;    ///< input of the last Claude Code hook
+    QString         m_pattern;       ///< pattern file the session belongs to; empty while it was never saved
+    QString         m_savedState;    ///< identifies what was saved last
+    bool            m_detached;      ///< the window shows another pattern than the one of the session
     int             m_schemeCounter;
     bool            m_started;
 };

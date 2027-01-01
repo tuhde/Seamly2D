@@ -60,3 +60,17 @@ downwards). Invalid input (unknown id, bad formula, name already used) is refuse
 `McpPanel` ("MCP Config and Log"), the optional `ClaudeShellPanel` (needs QTermWidget) and `ClaudeExtras`, which adds
 them to the main window, are Claude-specific and not part of the core. The user guide, the Claude Desktop bundle and
 the design notes are in <https://github.com/tuhde/Seamly2D-AI>.
+
+### Saved shell sessions
+
+With "Save session with pattern" ticked, the shell keeps a copy of the Claude Code transcript next to the pattern
+(`shirt.claude.jsonl` for `shirt.sm2d`) and resumes it when the shell opens again, also on another computer. It is off
+until ticked; a session file that is already there turns it on for that pattern.
+
+- The transcript is plain text and holds everything the session read, including measurements and file paths. Anyone who
+  can read the pattern folder, or its repository, can read it. A resumed transcript is also input to Claude: do not
+  resume one from a source you do not trust.
+- Saving starts with the first save of a new pattern and follows "Save as". When the pattern is closed and another one
+  opened in the same window, the running session is not saved any more; "New session" starts one for the new pattern.
+- Continuing on two computers before syncing overwrites one copy or causes a sync conflict.
+- The transcript format belongs to Claude Code and may change between its releases.

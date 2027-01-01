@@ -30,7 +30,10 @@
 #include <csignal>
 #include <sys/types.h>
 
+#include <QCheckBox>
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QEvent>
 #include <QColor>
@@ -38,7 +41,10 @@
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QFile>
+#include <QFileInfo>
+#include <QHBoxLayout>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QStandardPaths>
 #include <QTemporaryFile>
@@ -46,7 +52,15 @@
 #include <QWidget>
 #include <qtermwidget.h>
 
+#include "../core/application_2d.h"
+#include "claude_session_store.h"
 #include "mcp_integration.h"
+
+namespace
+{
+/// How often the transcript of the running session is looked at.
+const int save_interval_ms = 1000;
+} // namespace
 
 //---------------------------------------------------------------------------------------------------------------------
 ClaudeShellPanel::ClaudeShellPanel(McpIntegration *mcp, QWidget *parent)
@@ -56,8 +70,14 @@ ClaudeShellPanel::ClaudeShellPanel(McpIntegration *mcp, QWidget *parent)
     , m_terminal(nullptr)
     , m_message(new QLabel(this))
     , m_restart(new QPushButton(tr("Restart session"), this))
+    , m_save(new QCheckBox(tr("Save session with pattern"), this))
+    , m_saveTimer(new QTimer(this))
     , m_config()
     , m_schemeDir()
+    , m_hookDir()
+    , m_pattern()
+    , m_savedState()
+    , m_detached(false)
     , m_schemeCounter(0)
     , m_started(false)
 {
@@ -71,12 +91,29 @@ ClaudeShellPanel::ClaudeShellPanel(McpIntegration *mcp, QWidget *parent)
     m_message->setWordWrap(true);
     m_message->setVisible(false);
     m_restart->setVisible(false);
+    m_save->setToolTip(tr("Keeps the conversation next to the pattern file (<pattern>.claude.jsonl), so that it can "
+                          "be resumed, also on another computer. The file is plain text and contains everything Claude "
+                          "read, including measurements and file paths: anyone who can read the pattern folder can read "
+                          "it."));
+    QPushButton *new_session = new QPushButton(tr("New session"), this);
+    QHBoxLayout *session_row = new QHBoxLayout();
+    session_row->addWidget(m_save, 1);
+    session_row->addWidget(new_session);
+    m_layout->addLayout(session_row);
     m_layout->addWidget(m_message);
     m_layout->addWidget(m_restart);
     createTerminal();
     setWidget(content);
 
-    connect(m_restart, &QPushButton::clicked, this, &ClaudeShellPanel::startSession);
+    connect(m_restart, &QPushButton::clicked, this, [this]() { startSession(); });
+    connect(new_session, &QPushButton::clicked, this, &ClaudeShellPanel::newSession);
+    connect(m_save, &QCheckBox::clicked, this, [this]() { saveSession(true); });
+    m_saveTimer->setInterval(save_interval_ms);
+    connect(m_saveTimer, &QTimer::timeout, this, [this]() { saveSession(); });
+    if (parent != nullptr)
+    {
+        parent->installEventFilter(this);   // the window title changes with the pattern
+    }
     // Start lazily: only when the panel is shown for the first time.
     connect(this, &QDockWidget::visibilityChanged, this, [this](bool visible)
     {
@@ -110,11 +147,23 @@ void ClaudeShellPanel::createTerminal()
 //---------------------------------------------------------------------------------------------------------------------
 void ClaudeShellPanel::sessionFinished()
 {
+    saveSession();
     m_restart->setVisible(true);
 }
 
 //---------------------------------------------------------------------------------------------------------------------
 ClaudeShellPanel::~ClaudeShellPanel()
+{
+    if (m_terminal != nullptr)
+    {
+        m_terminal->disconnect(this);
+    }
+    stopSession();
+    saveSession();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void ClaudeShellPanel::stopSession()
 {
     // Stop the Claude CLI before the terminal is destroyed. Otherwise QTermWidget's process class finds it still
     // running, prints "the terminal process is still running, trying to stop it by SIGHUP" and kills it itself.
@@ -140,6 +189,14 @@ ClaudeShellPanel::~ClaudeShellPanel()
 //---------------------------------------------------------------------------------------------------------------------
 bool ClaudeShellPanel::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == parentWidget())
+    {
+        if (event->type() == QEvent::WindowTitleChange)
+        {
+            patternChanged();
+        }
+        return false;
+    }
     if (event->type() == QEvent::ShortcutOverride)
     {
         // Accepting the override makes Qt deliver the key to the terminal instead of triggering a window shortcut.
@@ -231,6 +288,119 @@ QString ClaudeShellPanel::findClaude()
 }
 
 //---------------------------------------------------------------------------------------------------------------------
+QString ClaudeShellPanel::transcript() const
+{
+    if (m_hookDir.isNull())
+    {
+        return QString();
+    }
+    QFile file(m_hookDir->filePath(QStringLiteral("hook.json")));
+    return file.open(QIODevice::ReadOnly) ? claude_session::transcriptPath(file.readAll()) : QString();
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void ClaudeShellPanel::saveSession(bool force)
+{
+    if (m_detached || m_pattern.isEmpty() || !m_save->isChecked())
+    {
+        return;
+    }
+    const QString source = transcript();
+    const QFileInfo info(source);
+    if (source.isEmpty() || !info.isFile())
+    {
+        return;
+    }
+    const QString state = QStringLiteral("%1 %2 %3").arg(source).arg(info.size())
+                              .arg(info.lastModified().toMSecsSinceEpoch());
+    if (!force && state == m_savedState)
+    {
+        return;
+    }
+    m_savedState = state;
+    const QString target = claude_session::sessionFile(m_pattern);
+    QString error;
+    if (!claude_session::save(source, target, error))
+    {
+        showMessage(tr("The session could not be saved to %1: %2").arg(target, error));
+    }
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void ClaudeShellPanel::updateSaveBox()
+{
+    const QString file = claude_session::sessionFile(m_pattern);
+    m_save->setChecked(!file.isEmpty() && QFileInfo::exists(file));
+    m_save->setEnabled(!m_detached);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void ClaudeShellPanel::patternChanged()
+{
+    if (!m_started)
+    {
+        return;   // startSession() takes the pattern that is open then
+    }
+    const QString pattern = qApp->getFilePath();
+    if (pattern == m_pattern)
+    {
+        if (m_detached)
+        {
+            m_detached = false;   // the pattern of the session is back
+            m_save->setEnabled(true);
+            showMessage(QString());
+        }
+        return;
+    }
+    if (m_detached)
+    {
+        return;
+    }
+
+    // Closing a pattern passes through "no file", "Save as" goes from one file straight to the other.
+    const bool closed = pattern.isEmpty();
+    const bool first_save = !closed && m_pattern.isEmpty();
+    const bool has_saved = first_save && QFileInfo::exists(claude_session::sessionFile(pattern));
+    if (has_saved && !claude_session::hasReply(transcript()))
+    {
+        // Nothing was said yet: continue the session that was saved with the pattern. Not from here: this is called
+        // while the pattern is being loaded, and stopping the CLI waits for it.
+        QTimer::singleShot(0, this, [this]()
+        {
+            stopSession();
+            startSession();
+        });
+        return;
+    }
+    if (closed || has_saved)
+    {
+        saveSession();
+        m_detached = true;
+        m_save->setEnabled(false);
+        showMessage(tr("This session belongs to another pattern and is not saved any more. Press \"New session\" to "
+                       "start one for the current pattern."));
+        return;
+    }
+    m_pattern = pattern;
+    saveSession(true);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
+void ClaudeShellPanel::newSession()
+{
+    const QString file = claude_session::sessionFile(qApp->getFilePath());
+    if (!file.isEmpty() && QFileInfo::exists(file)
+        && QMessageBox::question(this, tr("New session"),
+                                 tr("A session is saved with this pattern. The first reply of the new session replaces "
+                                    "it:\n\n%1\n\nStart a new session?").arg(file)) != QMessageBox::Yes)
+    {
+        return;
+    }
+    stopSession();
+    startSession(false);
+}
+
+//---------------------------------------------------------------------------------------------------------------------
 void ClaudeShellPanel::showMessage(const QString &text)
 {
     m_message->setText(text);
@@ -238,7 +408,7 @@ void ClaudeShellPanel::showMessage(const QString &text)
 }
 
 //---------------------------------------------------------------------------------------------------------------------
-void ClaudeShellPanel::startSession()
+void ClaudeShellPanel::startSession(bool resume)
 {
     const QString claude = findClaude();
     if (claude.isEmpty())
@@ -276,7 +446,8 @@ void ClaudeShellPanel::startSession()
     m_restart->setVisible(false);
     if (m_started)
     {
-        // Restart: the old session is over (the button is only shown then). Start with a fresh terminal.
+        // Restart: the old session is over or was stopped. Keep its last words, then start with a fresh terminal.
+        saveSession();
         m_layout->removeWidget(m_terminal);
         m_terminal->hide();
         m_terminal->disconnect(this);
@@ -290,10 +461,49 @@ void ClaudeShellPanel::startSession()
     const QString workDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
                             + QStringLiteral("/claude-shell");
     QDir().mkpath(workDir);
+    m_pattern = qApp->getFilePath();
+    m_detached = false;
+    m_savedState.clear();
+    m_hookDir.reset(new QTemporaryDir());
+    updateSaveBox();
+
+    QStringList arguments{QStringLiteral("--mcp-config"), m_config->fileName(),
+                          QStringLiteral("--append-system-prompt"), hint};
+    if (m_hookDir->isValid())
+    {
+        const QString hookFile = m_hookDir->filePath(QStringLiteral("hook.json"));
+        arguments << QStringLiteral("--settings")
+                  << QString::fromUtf8(claude_session::hookSettings(hookFile));
+    }
+    else
+    {
+        showMessage(tr("The session cannot be saved: %1").arg(m_hookDir->errorString()));
+    }
+
+    const QString saved = claude_session::sessionFile(m_pattern);
+    if (resume && m_save->isChecked())
+    {
+        // One private folder per pattern: two windows must not write into the same copy.
+        const QString folder = workDir + QStringLiteral("/resume/") + QString::fromLatin1(
+            QCryptographicHash::hash(m_pattern.toUtf8(), QCryptographicHash::Sha1).toHex().left(16));
+        QString error;
+        const QString copy = claude_session::prepareResume(saved, folder, error);
+        if (copy.isEmpty())
+        {
+            // Do not overwrite what could not be read.
+            m_save->setChecked(false);
+            showMessage(tr("The saved session %1 cannot be resumed: %2").arg(saved, error));
+        }
+        else
+        {
+            arguments << QStringLiteral("--resume") << copy;
+        }
+    }
+
     m_terminal->setWorkingDirectory(workDir);
     m_terminal->setShellProgram(claude);
-    m_terminal->setArgs({QStringLiteral("--mcp-config"), m_config->fileName(),
-                         QStringLiteral("--append-system-prompt"), hint});
+    m_terminal->setArgs(arguments);
     m_terminal->startShellProgram();
     m_terminal->setFocus();
+    m_saveTimer->start();
 }

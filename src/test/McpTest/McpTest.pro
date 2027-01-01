@@ -30,17 +30,23 @@ OBJECTS_DIR = obj
 
 SOURCES += \
     main.cpp \
+    tst_claudesessionstore.cpp \
+    ../../app/seamly2d/mcp/claude_session_store.cpp \
     tst_mcprouter.cpp \
     tst_mcpserver.cpp \
     tst_mcpapp.cpp
 
 HEADERS += \
     mcptestclient.h \
+    tst_claudesessionstore.h \
+    ../../app/seamly2d/mcp/claude_session_store.h \
     tst_mcprouter.h \
     tst_mcpserver.h \
     tst_mcpapp.h
 
 include(warnings.pri)
+
+INCLUDEPATH += $$PWD/../../app/seamly2d/mcp
 
 # VMcp static library (protocol library, Qt core + network only)
 unix|win32: LIBS += -L$$OUT_PWD/../../libs/vmcp/$${DESTDIR}/ -lvmcp

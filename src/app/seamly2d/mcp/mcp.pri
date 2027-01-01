@@ -27,8 +27,8 @@ unix:!macx {
     packagesExist(qtermwidget6) {
         PKGCONFIG += qtermwidget6
         DEFINES += SEAMLY_HAVE_QTERMWIDGET
-        HEADERS += $$PWD/claude_shell_panel.h
-        SOURCES += $$PWD/claude_shell_panel.cpp
+        HEADERS += $$PWD/claude_session_store.h $$PWD/claude_shell_panel.h
+        SOURCES += $$PWD/claude_session_store.cpp $$PWD/claude_shell_panel.cpp
         message("Claude shell panel: enabled (QTermWidget found)")
     } else {
         message("Claude shell panel: disabled (QTermWidget not found, install libqtermwidget-dev)")

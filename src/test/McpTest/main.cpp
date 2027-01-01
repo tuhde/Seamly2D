@@ -23,6 +23,7 @@
 #include <QCoreApplication>
 #include <QtTest>
 
+#include "tst_claudesessionstore.h"
 #include "tst_mcpapp.h"
 #include "tst_mcprouter.h"
 #include "tst_mcpserver.h"
@@ -31,6 +32,10 @@ int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
     int status = 0;
+    {
+        TST_ClaudeSessionStore test;
+        status |= QTest::qExec(&test, argc, argv);
+    }
     {
         TST_McpServer test;
         status |= QTest::qExec(&test, argc, argv);
