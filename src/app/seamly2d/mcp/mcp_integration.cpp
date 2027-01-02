@@ -54,9 +54,11 @@ const char *const instructions =
     "Work like this: read the current state first (get_pattern_info, list_objects, list_variables). The pattern needs "
     "a draft block (add_draft_block). Then draw with add_point and add_line; points refer to earlier points by their "
     "id. Check the result with list_objects. undo and redo work like Ctrl+Z and Ctrl+Y.\n"
+    "Angles are in degrees: 0 = right, 90 = up, 180 = left, 270 = down, so a point below another one is at angle 270."
+    "\n"
     "Several Seamly2D windows can be open, each with its own pattern. list_patterns shows them; every tool accepts an "
     "optional `pattern` (id, file name or title) to choose the window. Without it the window the user used last is "
-    "taken, so name the pattern when more than one is open.";
+    "taken, so name the pattern when more than one is open; with only one window, leave `pattern` out.";
 
 //---------------------------------------------------------------------------------------------------------------------
 /// The application's settings object, used with an own group so that the shared settings classes stay untouched.

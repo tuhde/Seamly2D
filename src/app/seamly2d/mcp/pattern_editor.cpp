@@ -1178,8 +1178,11 @@ PointRequest parsePointRequest(const PatternContext &context, const QJsonObject 
     const bool is_other = otherPointParsers().contains(request.type);
     if (!is_end_line && !is_along_line && !is_other)
     {
-        request.error = QStringLiteral("Unsupported point type \"%1\". Supported: %2, %3, %4.")
-                            .arg(request.type, VToolEndLine::ToolType, VToolAlongLine::ToolType,
+        const QString problem = request.type.isEmpty()
+                                    ? QStringLiteral("'type' is missing.")
+                                    : QStringLiteral("Unsupported point type \"%1\".").arg(request.type);
+        request.error = QStringLiteral("%1 Supported: %2, %3, %4.")
+                            .arg(problem, VToolEndLine::ToolType, VToolAlongLine::ToolType,
                                  otherPointParsers().keys().join(QStringLiteral(", ")));
     }
     else if (request.name.isEmpty())

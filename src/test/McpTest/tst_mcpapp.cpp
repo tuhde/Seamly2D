@@ -264,6 +264,8 @@ void TST_McpApp::addPointRejectsBadInput()
     const int base_id = point(QStringLiteral("A")).value(QStringLiteral("id")).toInt();
     const int before = ok(QStringLiteral("get_pattern_info")).value(QStringLiteral("geometricObjects")).toInt();
     fails(QStringLiteral("add_point"), QJsonObject{{QStringLiteral("type"), QStringLiteral("nonsense")}});
+    QVERIFY(fails(QStringLiteral("add_point"), QJsonObject{{QStringLiteral("name"), QStringLiteral("C")}})
+                .startsWith(QStringLiteral("'type' is missing.")));
     fails(QStringLiteral("add_point"), QJsonObject{{QStringLiteral("type"), QStringLiteral("endLine")},
                                                    {QStringLiteral("base_point_id"), 9999},
                                                    {QStringLiteral("length"), QStringLiteral("10")},
